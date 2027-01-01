@@ -2,7 +2,7 @@
 
 See what your machine is doing, with one command: `bstat`.
 
-![The live screen: processor, memory, disk and network meters above a list of processes](docs/screen.svg)
+![A 39-second tour of bstat in a terminal: the live screen, filtering processes, network graphs, then the disk, io and proc commands](docs/demo.gif)
 
 Bldstat does the everyday jobs of `df`, `free`, `htop`, `iostat`, `mpstat`, `pidstat`, `sar` and `vnstat` in a single
 program with no dependencies to install. It runs on Linux and macOS.

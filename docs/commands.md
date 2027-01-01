@@ -6,6 +6,8 @@ Exit status: **0** fine, **1** something could not be read, **2** wrong usage, *
 
 ## `bstat`: the live screen
 
+![The live screen: processor, memory, disk and network meters above a list of processes](screen.svg)
+
 | Option | Meaning |
 |---|---|
 | `--once` | Print one snapshot and exit. This also happens when the output is piped |
