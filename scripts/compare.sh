@@ -26,11 +26,12 @@ same() {
     diff "$work/theirs" "$work/ours" | head -12
 }
 
+# Ubuntu patches its df to hide devtmpfs and squashfs, which GNU df shows, so both leave them out.
 for options in "" -h -H -k -T -i -P -hi -hT -iT -a -l -BM -B1M -BMB "-B 3000" "-B 512" "-t tmpfs" "-x tmpfs" --total \
     "-h --total" "-i --total" --output "-h --output" "--output=source,size,avail,pcent,target" "--total --output=target,size" \
     "/ /tmp" "-PT /" "-a -t proc" "--total -x overlay"; do
     # shellcheck disable=SC2086 # options are meant to split
-    same df disk $options
+    same df disk -x devtmpfs -x squashfs $options
 done
 
 # Memory moves all the time. Compare layout everywhere, and the figures that stand still exactly.

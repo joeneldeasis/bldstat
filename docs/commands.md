@@ -200,6 +200,7 @@ which interface a snapshot follows.
 ## Differences from df and free
 
 - The environment variables `DF_BLOCK_SIZE`, `BLOCK_SIZE` and `POSIXLY_CORRECT` are ignored.
+- Ubuntu changes its `df` to hide `devtmpfs` and `squashfs`. `bstat disk` shows them, as GNU `df` does; `-x` hides them.
 - Wrong usage exits with status 2, where the originals use 1.
 - `bstat disk -t X -x X` is wrong usage.
 - `bstat mem -L` has no blank at the end of its line.
