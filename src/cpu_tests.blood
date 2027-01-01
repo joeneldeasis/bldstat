@@ -69,11 +69,11 @@ test "a processor whose clock stood still was idle, and one that came online sta
 }
 
 test "interrupt errors are counted for the machine, not for a processor" {
-    let t = parse_irqs("     CPU0 CPU1\n 11: 5 7 chip one\n ERR: 3\n")
-    assert t.rows.len() == 1
-    assert t.whole == [("ERR", 3)]
+    let t = parse_irqs("     CPU0 CPU1\n 11: 5 7 chip one\n ERR: 3\n PIN: 1 1\n")
+    assert t.rows.len() == 3
     let shown = irq_items(.None, t, 1, 1.0)
-    assert shown.len() == 2 && shown[1].head == "ERR/s"
+    assert shown.len() == 3 && shown[1].head == "ERR/s" && shown[2].head == "PIN/s"
+    assert irq_total(t, 0) == .Some(6)
     let lines = irq_lines(.Some(12), t)
     assert lines[2].n == "ERR" && lines[2].v == [.Some(3)]
 }

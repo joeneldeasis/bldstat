@@ -42,11 +42,10 @@ pub fn picked(list: Option<str>, every: [u64]) -> Option<Picked> {
 }
 
 /// A table of interrupt counts: one column per processor in `cpus`, one row per name.
-pub struct IrqTable {
-    pub cpus: Vec<u64>, pub rows: Vec<(str, Vec<u64>)>,
-    /// Counts such as `ERR`, which the kernel keeps for the machine and not for each processor.
-    pub whole: Vec<(str, u64)> = [],
-}
+pub struct IrqTable { pub cpus: Vec<u64>, pub rows: Vec<(str, Vec<u64>)> }
+
+/// Whether `counts` is one number for the whole machine, as for `ERR`, and not one for each processor.
+pub fn IrqTable.lone(t: IrqTable, counts: [u64]) -> bool { counts.len() != t.cpus.len() }
 
 /// `/proc/interrupts` or `/proc/softirqs`.
 pub fn parse_irqs(text: str) -> IrqTable {
@@ -59,7 +58,7 @@ pub fn parse_irqs(text: str) -> IrqTable {
             continue
         }
         if !w[0].ends_with(":") { continue }
-        if w.len() == 2 && out.cpus.len() > 1 { if num(w[1]) is .Some(n) { out.whole.push((w[0][0..w[0].len() - 1].clone(), n)) }; continue }
+        if w.len() == 2 && out.cpus.len() > 1 { if num(w[1]) is .Some(n) { out.rows.push((w[0][0..w[0].len() - 1].clone(), [n])) }; continue }
         if w.len() < out.cpus.len() + 1 { continue }
         let counts: Vec<u64> = []
         for i in 0..out.cpus.len() { if num(w[i + 1]) is .Some(n) { counts.push(n) } }
@@ -125,15 +124,15 @@ pub fn irq_items(before: Option<IrqTable>, now: IrqTable, cpu: u64, secs: f64) -
     let at: Option<u64> = for i in 0..now.cpus.len() { if now.cpus[i] == cpu { break .Some(i) } } else { .None }
     let .Some(k) = at else { return out }
     for row in now.rows {
+        // Nobody knows which processor a lone count belongs to.
+        let count: Option<u64> = if now.lone(row.1) { .None } else { .Some(row.1[k]) }
         let old: Option<u64> = match before {
             .None => .Some(0),
             .Some(t) => irq_count(t, row.0, cpu),
         }
         let head: str = "${row.0}/s"
-        out.push(item(head, std.num.max<u64>(11, head.len() + 1), .Num { v: per(grown(old, .Some(row.1[k])), secs) }))
+        out.push(item(head, std.num.max<u64>(11, head.len() + 1), .Num { v: per(grown(old, count), secs) }))
     }
-    // Nobody knows which processor these belong to.
-    for w in now.whole { let head: str = "${w.0}/s"; out.push(item(head, std.num.max<u64>(11, head.len() + 1), .Num { v: .None })) }
     out
 }
 
@@ -141,7 +140,7 @@ pub fn irq_items(before: Option<IrqTable>, now: IrqTable, cpu: u64, secs: f64) -
 priv fn irq_count(t: IrqTable, name: str, cpu: u64) -> Option<u64> {
     for i in 0..t.cpus.len() {
         if t.cpus[i] != cpu { continue }
-        for row in t.rows { if row.0 == name { return .Some(row.1[i]) } }
+        for row in t.rows { if row.0 == name { return if t.lone(row.1) { .None } else { .Some(row.1[i]) } } }
     }
     .Some(0)
 }
@@ -152,7 +151,7 @@ pub fn irq_total(t: IrqTable, cpu: u64) -> Option<u64> {
     for i in 0..t.cpus.len() {
         if t.cpus[i] != cpu { continue }
         let sum: u64 = 0
-        for row in t.rows { sum = std.u64.saturating_add(sum, row.1[i]) }
+        for row in t.rows { if t.lone(row.1) { continue }; sum = std.u64.saturating_add(sum, row.1[i]) }
         return .Some(sum)
     }
     .None

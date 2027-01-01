@@ -46,13 +46,13 @@ pub fn irq_lines(total: Option<u64>, t: IrqTable) -> Vec<Counters> {
     let sums: Vec<u64> = Vec.filled<u64>(t.cpus.len(), 0)
     let out: Vec<Counters> = []
     for r in t.rows {
+        if t.lone(r.1) { out.push(Counters { n: r.0.clone(), tags: ["all"], v: [.Some(r.1[0])] }); continue }
         let v: Vec<Option<u64>> = [.Some(0)]
         let n: u64 = 0
         for i in 0..r.1.len() { n = std.u64.saturating_add(n, r.1[i]); sums[i] = std.u64.saturating_add(sums[i], r.1[i]); v.push(.Some(r.1[i])) }
         v[0] = .Some(n)
         out.push(Counters { n: r.0.clone(), tags: tags.clone(), v })
     }
-    for w in t.whole { out.push(Counters { n: w.0.clone(), tags: ["all"], v: [.Some(w.1)] }) }
     if total is .None && out.len() == 0 { return out }
     let first: Vec<Option<u64>> = [total]
     for n in sums { first.push(.Some(n)) }
