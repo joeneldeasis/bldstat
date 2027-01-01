@@ -88,5 +88,8 @@ test "disks are listed by name, whatever order the kernel gives" {
         assert run_io("bstat", ["-d"]) == 0
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.find("dm-0")? < out.find("sda")? && out.find("sda")? < out.find("sdb")?
+        // With -p for every disk, in the kernel's order.
+        let every = io(["-d", "-p", "ALL"]).1
+        assert every.find("sdb")? < every.find("sda")? && every.find("sda")? < every.find("dm-0")?
     }
 }

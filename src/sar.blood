@@ -346,7 +346,7 @@ priv fn show_saved(name: str, c: SarCli, reports: [Report], saved: Saved, span: 
     let .Some(p) = rows_for(c, newest) else { return wrong_usage(name, BAD_CPUS) }
     if steps.len() == 0 { std.sys.Stdio.eprintln("$name: fewer than two samples were saved in that time, so there is nothing to compare"); return 1 }
     let kept: Vec<Report> = []
-    for r in reports { let any: bool = for st in steps { if saved.samples[st.b].lines_of(r.set).len() > 0 { break true } } else { false }; if any { kept.push(r.clone()) } }
+    for r in reports { let any: bool = for st in steps { if saved.samples[st.b].has(r) { break true } } else { false }; if any { kept.push(r.clone()) } }
     if kept.len() == 0 { std.sys.Stdio.eprintln("$name: the history does not have the figures asked for"); return 1 }
     let h: Host = host_of(saved.samples[steps[0].b])
     if format is .Text {} else {
@@ -397,7 +397,7 @@ priv fn follow_sar(name: str, c: SarCli, reports: [Report], t: Timing, format: F
     let h: Host = host_of(last)
     let .Some(p) = rows_for(c, last) else { return wrong_usage(name, BAD_CPUS) }
     let kept: Vec<Report> = []
-    for r in reports { if last.lines_of(r.set).len() > 0 { kept.push(r.clone()) } }
+    for r in reports { if last.has(r) { kept.push(r.clone()) } }
     if kept.len() == 0 { std.sys.Stdio.eprintln("$name: this system does not have the figures asked for"); return 1 }
     if save_sample(name, save_to, last) is .Some(code) { return code }
     let (stream, text_out): (bool, bool) = (format is .Json, format is .Text)

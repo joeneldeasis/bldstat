@@ -202,3 +202,19 @@ test "a big machine's interrupts are slimmed for history" {
     assert kept.sets[0].lines[0].v.len() == 65
     assert kept.sets[0].lines[1].v == [.Some(128)]
 }
+
+test "sensor chips are named by their place on a bus" {
+    assert sensor_name("nvme", "pci", "c05b:00:00.0") == "nvme-pci-c05b0000"
+    assert sensor_name("k10temp", "pci", "0000:00:18.3") == "k10temp-pci-00c3"
+    assert sensor_name("coretemp", "platform", "coretemp.0") == "coretemp-isa-0000"
+    assert sensor_name("nct6775", "platform", "nct6775.656") == "nct6775-isa-0290"
+    assert sensor_name("jc42", "i2c", "0-0018") == "jc42-i2c-0-18"
+    assert sensor_name("odd", "", "x") == "odd"
+}
+
+test "a machine with one kind of sensor has no report for the others" {
+    let s = sample_at(1, "x", [set_of("sensors", [Counters { n: "1", tags: ["temp", "nvme"], v: [.Some(1), .None, .None] }])])
+    let here: Vec<str> = []
+    for r in all_acts() { if r.set == "sensors" && s.has(r) { here.push(r.key.clone()) } }
+    assert here == ["power-temp"]
+}

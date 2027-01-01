@@ -5,7 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
+The first version with downloads. It includes everything listed under 0.3.0.
+
+### Fixed
+
+- `bstat io -p` lists every disk in the kernel's order, as `iostat` does.
+- `bstat -m` names a sensor by its place on the bus, as `sar` does, and leaves out kinds the machine does not have.
+
 ## [0.3.0] - 2027-01-01
+
+Tagged on GitHub without downloads.
 
 ### Added
 
@@ -53,6 +64,7 @@ For Linux and macOS. Never published on its own.
 - A settings file for the live screen.
 - A man page, shell completions, and scripts to install and uninstall.
 
-[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/joeneldeasis/bldstat/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/joeneldeasis/bldstat/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/joeneldeasis/bldstat/tree/v0.2.0

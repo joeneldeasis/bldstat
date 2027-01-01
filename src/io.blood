@@ -266,15 +266,17 @@ priv fn read_io() -> IoReading needs { std.sys.Fs, std.sys.Clock, Probe } {
         if whole.len() == 0 || whole.contains(node) { continue }
         d.parent = for w in whole { if node.starts_with(w) && on_disk("/sys/block/$w/$node") { break .Some(w.replace("!", "/")) } } else { .Some("") }
     }
-    // By name, as iostat lists them; the kernel puts device-mapper disks last.
-    disks.sort_by(|a: DiskIo, b: DiskIo| -> Ordering { a.name.cmp(b.name) })
     IoReading { cpus, disks, taken_ns }
 }
 
 /// The disks to report, as growth since `before`, or since the start without one.
 priv fn disks_since(before: Option<IoReading>, now: IoReading, c: Choice, active: bool, names: bool) -> Vec<DiskIo> needs { std.sys.Fs } {
     let out: Vec<DiskIo> = []
-    for d in now.disks {
+    let disks: Vec<DiskIo> = now.disks.clone()
+    // By name, as iostat lists them. With -p for every disk it keeps the kernel's order instead.
+    let kernel_order: bool = match c.parts_of { .Some(of) => of.len() == 0, .None => false }
+    if !kernel_order { disks.sort_by(|a: DiskIo, b: DiskIo| -> Ordering { a.name.cmp(b.name) }) }
+    for d in disks {
         if !c.takes(d) { continue }
         let old: Option<DiskIo> = match before { .Some(b) => for o in b.disks { if o.name == d.name { break .Some(o.clone()) } } else { .None }, .None => .None }
         let g: DiskIo = disk_grown(old, d)
