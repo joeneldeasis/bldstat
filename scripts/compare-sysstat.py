@@ -100,7 +100,7 @@ try:
     time.sleep(1)
     layouts = [('iostat', o) for o in ('', '-x', '-d', '-c', '-d -k', '-d -m -t', '-h', '-x -h', '-d -s', '-x -s', '-x -s -m', '-N -z', '-d -p', '-d -p ALL', '--pretty -d',
                                        '--human -x', '--human', '--dec=0 -x', '--dec=1 -c', '-h -s', '-x --pretty', '0', '-y -d 1 1', '-c 1 2')]
-    layouts += [('mpstat', o) for o in ('', '-P ALL', '-P 0', '-P 0,all', '-u', '--dec=0', '--dec=1 -P ALL', '-I SUM', '-I SCPU -P 0', '-u -I SUM', '-P ALL 1 2', '1 2', '-u -I SUM 1 1', '0')]
+    layouts += [('mpstat', o) for o in ('', '-P ALL', '-P 0', '-P 0,all', '-u', '--dec=0', '--dec=1 -P ALL', '-I SUM', '-I SCPU -P 0', '-I CPU -P 0,1', '-I SUM -P ALL', '-u -I SUM', '-P ALL 1 2', '1 2', '-u -I SUM 1 1', '0')]
     layouts += [('pidstat', f'{o} -p {us}'.strip()) for o in ('', '-r', '-d', '-s', '-v', '-w', '-R', '-u -r -s -d -w -v -R', '-h -u -r -s -d -w -v -R', '-t', '-U', '-U root', '-T CHILD',
                                                            '-T ALL -r -u', '-h -T ALL -u -r', '--human -r -d', '--dec=0', '-I', '-H', '-C pyth', '-G ^python', '-u -r 1 2')]
     layouts += [('pidstat', f'-l -p {spin.pid}'), ('pidstat', f'-p {spin.pid} 1 2'), ('pidstat', f'-r -p {spin.pid}'), ('pidstat', f'-h -p {spin.pid} 1 1')]

@@ -32,10 +32,46 @@ pub fn Sample.lines_of(s: Sample, id: str) -> Vec<Counters> { for x in s.sets { 
 /// subtracted.
 pub fn counters_in(set: str) -> u64 {
     match set {
-        "cpu" => 10, "tasks" => 2, "irq" => 1, "disk" => 9, "vm" => 10, "net" => 16, "soft" => 5, "psi" => 2, "tty" => 6, "freq" => 2, "nfs" => 6, "nfsd" => 11,
+        "cpu" => 10, "tasks" => 2, "irq" => std.u64.MAX, "disk" => 9, "vm" => 10, "net" => 16, "soft" => 5, "psi" => 2, "tty" => 6, "freq" => 2, "nfs" => 6, "nfsd" => 11,
         "ip" | "eip" | "icmp" | "eicmp" | "tcp" | "etcp" | "udp" | "ip6" | "eip6" | "icmp6" | "eicmp6" | "udp6" => 32,
         _ => 0,
     }
+}
+
+/// Interrupt counts: the sum first, then each interrupt. The first value is for all processors and the
+/// rest for one each; the tags name them.
+pub fn irq_lines(total: Option<u64>, t: IrqTable) -> Vec<Counters> {
+    let tags: Vec<str> = ["all"]
+    for c in t.cpus { tags.push("CPU$c") }
+    let sums: Vec<u64> = Vec.filled<u64>(t.cpus.len(), 0)
+    let out: Vec<Counters> = []
+    for r in t.rows {
+        let v: Vec<Option<u64>> = [.Some(0)]
+        let n: u64 = 0
+        for i in 0..r.1.len() { n = std.u64.saturating_add(n, r.1[i]); sums[i] = std.u64.saturating_add(sums[i], r.1[i]); v.push(.Some(r.1[i])) }
+        v[0] = .Some(n)
+        out.push(Counters { n: r.0.clone(), tags: tags.clone(), v })
+    }
+    for w in t.whole { out.push(Counters { n: w.0.clone(), tags: ["all"], v: [.Some(w.1)] }) }
+    if total is .None && out.len() == 0 { return out }
+    let first: Vec<Option<u64>> = [total]
+    for n in sums { first.push(.Some(n)) }
+    let all: Vec<Counters> = [Counters { n: "sum", tags, v: first }]
+    for l in out { all.push(l.clone()) }
+    all
+}
+
+/// The most interrupt counts worth saving every time. Big servers have tens of thousands.
+priv const SAVED_IRQS: u64 = 4096
+
+/// `s` as history keeps it: on a big machine, single interrupts lose their count for each processor.
+pub fn slimmed(s: Sample) -> Sample {
+    let out: Sample = s.clone()
+    for set in mut out.sets {
+        if set.id != "irq" || set.lines.len() == 0 || set.lines.len() * set.lines[0].v.len() <= SAVED_IRQS { continue }
+        for l in mut set.lines { if l.n != "sum" && l.v.len() > 1 { l.v = l.v[0..1].to_vec(); l.tags = ["all"] } }
+    }
+    out
 }
 
 /// Protocol counters: the `-n` word, its set, and each column with the kernel's name for it.
@@ -395,10 +431,7 @@ priv fn read_set(id: str) -> Vec<Counters> needs { std.sys.Fs, std.sys.Clock, Pr
         "cpu" => { let out: Vec<Counters> = []; for c in parse_cpu_times(cpu_text()) { out.push(Counters { n: "${c.id}", v: c.ticks.clone() }) }; out },
         "tasks" => { let t: str = read_file("/proc/stat") ?? ""; whole([named_value(t, "processes"), named_value(t, "ctxt")]) },
         "irq" => {
-            let out: Vec<Counters> = whole([parse_intr(read_file("/proc/stat") ?? "")])
-            for l in mut out { l.n = "sum" }
-            for r in parse_irqs(read_file("/proc/interrupts") ?? "").rows { let n: u64 = 0; for c in r.1 { n = std.u64.saturating_add(n, c) }; out.push(Counters { n: r.0.clone(), v: [.Some(n)] }) }
-            out
+            irq_lines(parse_intr(read_file("/proc/stat") ?? ""), parse_irqs(read_file("/proc/interrupts") ?? ""))
         },
         "disk" => disk_lines(),
         "vm" => {

@@ -183,8 +183,8 @@ pub struct SarLook { pub style: Style, pub pretty: bool }
 
 priv fn name_last(r: Report, look: SarLook) -> bool { r.tail || (look.pretty && (r.label == "DEV" || r.label == "IFACE")) }
 
-priv fn sar_heading(r: Report, time: str, look: SarLook) -> str {
-    let items: Vec<Item> = figures(r.key, Delta { n: "", tags: [], v: [], secs: 0.0 })
+priv fn sar_heading(r: Report, rows: [Delta], time: str, look: SarLook) -> str {
+    let items: Vec<Item> = figures(r.key, headings_of(rows))
     let last: bool = name_last(r, look)
     "${pad(time, 11, false)}${if r.label == "" || last { "" } else { pad(r.label, r.width, true) }}${heads(items)}${if last { " ${r.label}" } else { "" }}\n"
 }
@@ -371,8 +371,8 @@ priv fn show_saved(name: str, c: SarCli, reports: [Report], saved: Saved, span: 
                 text.push("\n${pad(moment(saved.samples[st.b].time).clock, 11, false)}     RESTART (${saved.samples[st.b].cpus} CPU)\n")
                 continue
             }
-            if !open { text.push("\n${sar_heading(r, moment(saved.samples[st.a].time).clock, look)}"); open = true }
             let rows: Vec<Delta> = act_rows(r, saved.samples[st.a], saved.samples[st.b], p)
+            if !open { text.push("\n${sar_heading(r, rows, moment(saved.samples[st.a].time).clock, look)}"); open = true }
             add_rows(mut sums, rows)
             text.push(lines_for(r, moment(saved.samples[st.b].time).clock, rows, look))
         }
@@ -420,7 +420,7 @@ priv fn follow_sar(name: str, c: SarCli, reports: [Report], t: Timing, format: F
         if stream { text = sar_json(r, look.style.dec, first) } else {
             for i in 0..kept.len() {
                 add_rows(mut sums[i], r.parts[i].rows)
-                if first || kept.len() > 1 || is_list(kept[i], p) { text.push("\n${sar_heading(kept[i], clock, look)}") }
+                if first || kept.len() > 1 || is_list(kept[i], p) { text.push("\n${sar_heading(kept[i], r.parts[i].rows, clock, look)}") }
                 text.push(lines_for(kept[i], r.clock, r.parts[i].rows, look))
             }
         }
@@ -445,5 +445,6 @@ priv fn average_word(r: Report) -> str { if r.set == "fs" { "Summary:" } else { 
 
 priv fn average_text(r: Report, sums: [Running], several: bool, p: Rows, look: SarLook) -> str {
     let word: str = average_word(r)
-    "${if several || is_list(r, p) { "\n${sar_heading(r, word, look)}" } else { "" }}${lines_for(r, word, averages(sums, r.set), look)}"
+    let rows: Vec<Delta> = averages(sums, r.set)
+    "${if several || is_list(r, p) { "\n${sar_heading(r, rows, word, look)}" } else { "" }}${lines_for(r, word, rows, look)}"
 }

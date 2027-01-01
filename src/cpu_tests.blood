@@ -32,8 +32,8 @@ test "interrupts in total, by name and by kind" {
         cpu_machine()
         let out = cpu(["-I", "ALL", "-P", "ALL"]).1
         assert !out.contains("%usr")
-        for part in ["     all      5.00\n", "       0      1.00\n", "        1/s      NMI/s\n", "       HI/s    TIMER/s\n", "       0       0.00       3.00\n"] { assert out.contains(part) }
-        assert !out.contains("ERR")
+        for part in ["     all      5.00\n", "       0      1.00\n", "        1/s      NMI/s      ERR/s\n", "       HI/s    TIMER/s\n", "       0       0.00       3.00\n"] { assert out.contains(part) }
+        assert out.contains("       0       1.00       0.00          -\n")
         assert cpu(["-I", "SCPU", "-u"]).1.contains("%usr")
     }
 }
@@ -66,4 +66,14 @@ test "a processor whose clock stood still was idle, and one that came online sta
     let each = spent_each(a, b)
     assert cpu_shares(each[0].ticks)[9] == .Some(100.0) && cpu_shares(each[0].ticks)[0] == .Some(0.0)
     assert cpu_shares(each[1].ticks)[0] == .Some(50.0) && cpu_shares(each[1].ticks)[3] is .None
+}
+
+test "interrupt errors are counted for the machine, not for a processor" {
+    let t = parse_irqs("     CPU0 CPU1\n 11: 5 7 chip one\n ERR: 3\n")
+    assert t.rows.len() == 1
+    assert t.whole == [("ERR", 3)]
+    let shown = irq_items(.None, t, 1, 1.0)
+    assert shown.len() == 2 && shown[1].head == "ERR/s"
+    let lines = irq_lines(.Some(12), t)
+    assert lines[2].n == "ERR" && lines[2].v == [.Some(3)]
 }

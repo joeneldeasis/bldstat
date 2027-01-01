@@ -72,7 +72,7 @@ pub fn append_sample(path: str, s: Sample) needs { std.sys.Fs } fails { std.sys.
         std.sys.Fs.close_quiet(fd)
         if got == 1 { let b: [u8] = tail; whole = b[0] == '\n' }
     }
-    let text: str = "${if whole { "" } else { "\n" }}${std.json.encode(s)}\n"
+    let text: str = "${if whole { "" } else { "\n" }}${std.json.encode(slimmed(s))}\n"
     let fd: std.os.Fd = std.sys.Fs.open(path, .Append)?
     try { std.sys.Fs.write_all(fd, text)? } catch { std.sys.IoError { kind, path: at } => { std.sys.Fs.close_quiet(fd); fail std.sys.IoError { kind, path: at } } }
     std.sys.Fs.close_quiet(fd)

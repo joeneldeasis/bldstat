@@ -42,10 +42,13 @@ pub fn picked(list: Option<str>, every: [u64]) -> Option<Picked> {
 }
 
 /// A table of interrupt counts: one column per processor in `cpus`, one row per name.
-pub struct IrqTable { pub cpus: Vec<u64>, pub rows: Vec<(str, Vec<u64>)> }
+pub struct IrqTable {
+    pub cpus: Vec<u64>, pub rows: Vec<(str, Vec<u64>)>,
+    /// Counts such as `ERR`, which the kernel keeps for the machine and not for each processor.
+    pub whole: Vec<(str, u64)> = [],
+}
 
-/// `/proc/interrupts` or `/proc/softirqs`. Rows without a count for every processor, such as
-/// `ERR`, are for the whole machine and are left out.
+/// `/proc/interrupts` or `/proc/softirqs`.
 pub fn parse_irqs(text: str) -> IrqTable {
     let out: IrqTable = IrqTable { cpus: [], rows: [] }
     for line in text.lines() {
@@ -55,7 +58,9 @@ pub fn parse_irqs(text: str) -> IrqTable {
             for c in w { if c.starts_with("CPU") { if num(c[3..]) is .Some(id) { out.cpus.push(id) } } }
             continue
         }
-        if !w[0].ends_with(":") || w.len() < out.cpus.len() + 1 { continue }
+        if !w[0].ends_with(":") { continue }
+        if w.len() == 2 && out.cpus.len() > 1 { if num(w[1]) is .Some(n) { out.whole.push((w[0][0..w[0].len() - 1].clone(), n)) }; continue }
+        if w.len() < out.cpus.len() + 1 { continue }
         let counts: Vec<u64> = []
         for i in 0..out.cpus.len() { if num(w[i + 1]) is .Some(n) { counts.push(n) } }
         if counts.len() == out.cpus.len() { out.rows.push((w[0][0..w[0].len() - 1].clone(), counts)) }
@@ -127,6 +132,8 @@ pub fn irq_items(before: Option<IrqTable>, now: IrqTable, cpu: u64, secs: f64) -
         let head: str = "${row.0}/s"
         out.push(item(head, std.num.max<u64>(11, head.len() + 1), .Num { v: per(grown(old, .Some(row.1[k])), secs) }))
     }
+    // Nobody knows which processor these belong to.
+    for w in now.whole { let head: str = "${w.0}/s"; out.push(item(head, std.num.max<u64>(11, head.len() + 1), .Num { v: .None })) }
     out
 }
 

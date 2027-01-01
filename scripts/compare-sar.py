@@ -20,13 +20,13 @@ def averages(text):
         m = re.match(r'^(Average|Summary):\s+(.*)$', line)
         if not m: continue
         words = m[2].split()
-        if any(re.match(r'^[%A-Za-z]', w) and ('/' in w or '%' in w or w.startswith(('kb', 'MB', 'ldavg', 'tot', 'tcp6', 'dent', 'runq', 'Ifree'))) for w in words):
+        if words[0] == 'INTR' or any(re.match(r'^[%A-Za-z]', w) and ('/' in w or '%' in w or w.startswith(('kb', 'MB', 'ldavg', 'tot', 'tcp6', 'dent', 'runq', 'Ifree'))) for w in words):
             out.append((words, {})); continue
         if not out: out.append((['?'], {}))
         figures = [w for w in words if re.match(r'^-?[\d.]+$', w) or w == '-']
         name = ' '.join(w for w in words if w not in figures)
         # A processor's number is a name, not a figure.
-        if out[-1][0][0] == 'CPU' and len(figures) == len(out[-1][0]): name, figures = figures[0], figures[1:]
+        if out[-1][0][0] in ('CPU', 'INTR') and len(figures) == len(out[-1][0]): name, figures = figures[0], figures[1:]
         out[-1][1][name] = figures
     return out
 
@@ -37,7 +37,7 @@ def one(options):
         real, ours = pool.map(run, (['sar', *args, '1', str(SECONDS)], [bstat, *args, '1', str(SECONDS)]))
     if 'not available' in real.stderr + real.stdout:
         # A container hides /proc/interrupts, which sar needs even for the sum kept in /proc/stat.
-        if options == '-I SUM': return options, 'absent', []
+        if options.startswith('-I'): return options, 'absent', []
         # Then bstat must say so too, rather than make something up.
         return options, 'absent', [] if ours.returncode == 1 else [f'sar has nothing, bstat said: {ours.stdout[:200]}']
     problems = []
@@ -61,14 +61,14 @@ def one(options):
             rows, our_rows = ({re.sub('^/etc/.*', '/etc', n): v for n, v in r.items()} for r in (rows, our_rows))
         if set(rows) != set(our_rows): problems.append(f'rows {sorted(rows)} / {sorted(our_rows)}')
         if heads == ['?']: heads = top(real.stdout)
-        names = [h for h in heads if h not in ('CPU', 'DEV', 'IFACE', 'FILESYSTEM', 'MOUNTPOINT', 'TTY')]
+        names = [h for h in heads if h not in ('CPU', 'DEV', 'IFACE', 'FILESYSTEM', 'MOUNTPOINT', 'TTY', 'INTR')]
         for name in rows:
             for head, x, y in zip(names, rows[name], our_rows.get(name, [])):
                 if y == '-': 
                     if float(x if x != '-' else 0) != 0: problems.append(f'{name} {head}: {x} / {y}')
                     continue
                 x, y = float(x), float(y)
-                room = 6 if head.startswith('%') else 3000 if head.startswith('kb') else 30 if head.endswith('/s') else 5
+                room = 6 if head.startswith('%') else 3000 if head.startswith('kb') else 30 if head.endswith('/s') else 100 if heads[0] == 'INTR' else 5
                 if abs(x - y) > max(abs(x) * .3, room): problems.append(f'{name} {head}: {x} / {y}')
     return options, 'same', problems
 
@@ -90,7 +90,7 @@ def chat():
 talk = threading.Thread(target=chat); talk.start()
 try:
     time.sleep(1)
-    options = ['-u', '-u ALL', '-u -P ALL', '-P 0,1', '-w', '-W', '-B', '-b', '-d', '-d -p', '-r', '-r ALL', '-S', '-H', '-F', '-F MOUNT', '-v', '-q', '-q LOAD', '-q PSI', '-y', '-I SUM',
+    options = ['-u', '-u ALL', '-u -P ALL', '-P 0,1', '-w', '-W', '-B', '-b', '-d', '-d -p', '-r', '-r ALL', '-S', '-H', '-F', '-F MOUNT', '-v', '-q', '-q LOAD', '-q PSI', '-y', '-I SUM', '-I SUM -P ALL', '-I ALL', '-I ALL -P 0,1',
                '-m CPU', '-m ALL', '-u -r -d', '-n ALL', '--dec=0 -u', '-z -n DEV']
     options += ['-n ' + k for k in 'DEV EDEV NFS NFSD SOCK SOCK6 IP EIP ICMP EICMP TCP ETCP UDP IP6 EIP6 ICMP6 EICMP6 UDP6 SOFT'.split()]
     failed = 0; absent = []

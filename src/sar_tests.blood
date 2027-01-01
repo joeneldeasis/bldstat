@@ -176,3 +176,29 @@ test "network folder speeds since the start, in the unit asked for" {
     assert words(share_text(s, .Some(.Kibi)))[0] == "1.00"
     assert words(share_text(s, .None))[2] == "5.00"
 }
+
+test "interrupts have a column for each processor asked for" {
+    let t = parse_irqs("     CPU0 CPU1\n 11: 5 7 chip one\n LOC: 100 200 timer\n")
+    let lines = irq_lines(.Some(400), t)
+    assert lines[0].n == "sum" && lines[0].tags == ["all", "CPU0", "CPU1"]
+    assert lines[0].v == [.Some(400), .Some(105), .Some(207)]
+    assert lines[1].v == [.Some(12), .Some(5), .Some(7)]
+    assert irq_lines(.None, parse_irqs("")).len() == 0
+    assert irq_lines(.Some(9), parse_irqs(""))[0].v == [.Some(9)]
+    let d = Delta { n: "11", tags: ["all", "CPU0", "CPU1"], v: [.Some(12.0), .Some(5.0), .Some(7.0)], secs: 1.0 }
+    assert irq_row(d, d.tags, Rows {}).tags == ["all"]
+    assert irq_row(d, d.tags, Rows { together: false, cpus: [1] }).v == [.Some(7.0)]
+    // History from a big machine keeps only the total of each.
+    let few = Delta { n: "11", tags: ["all"], v: [.Some(12.0)], secs: 1.0 }
+    assert irq_row(few, d.tags, Rows { every_cpu: true }).v == [.Some(12.0), .None, .None]
+}
+
+test "a big machine's interrupts are slimmed for history" {
+    let rows: str = "CPU0"
+    for c in 1..64 { rows.push(" CPU$c") }
+    for i in 0..100 { rows.push("\n$i:"); for _ in 0..64 { rows.push(" 2") } }
+    let s = Sample { time: 0, up_ns: 0, boot: "", node: "", system: "", release: "", machine: "", cpus: 64, sets: [LineSet { id: "irq", lines: irq_lines(.Some(1), parse_irqs(rows)) }] }
+    let kept = slimmed(s)
+    assert kept.sets[0].lines[0].v.len() == 65
+    assert kept.sets[0].lines[1].v == [.Some(128)]
+}

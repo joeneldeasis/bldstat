@@ -359,7 +359,9 @@ which interface a snapshot follows.
 
 - A figure that cannot be read is `-`, where the originals print 0.00 or -1.00.
 - An unknown disk, process or user is an error, not an empty report.
-- `bstat cpu -I SUM` counts only hardware interrupts for each processor. `mpstat` may add software ones.
+- `bstat cpu -I SUM` adds up the hardware interrupts of each processor. `mpstat` does too, but
+  can give other sums with `-I ALL`.
+- Interrupt counts kept for the whole machine, such as `ERR`, show `-` for each processor.
 - `bstat proc -s`, `-v` and `-R` list every process unless you choose some with `-p`.
 - Control characters in command names and arguments are shown escaped.
 - JSON from `bstat proc` has its own layout, a list of `tasks`.

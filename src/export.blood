@@ -30,7 +30,8 @@ pub fn csv(node: str, readings: [Reading], dec: u64) -> str {
         if k > 0 { out.push("\n") }
         let titles: Vec<str> = ["host", "time", "interval"]
         if r.label != "" { titles.push(std.text.ascii_lower_str(r.label)) }
-        for it in figures(r.key, Delta { n: "", tags: [], v: [], secs: 0.0 }) { titles.push(it.head.clone()) }
+        let shape: Delta = for x in readings { if x.parts[k].rows.len() > 0 { break headings_of(x.parts[k].rows) } } else { headings_of([]) }
+        for it in figures(r.key, shape) { titles.push(it.head.clone()) }
         out.push("${joined(titles, ",")}\n")
         for x in readings {
             for d in x.parts[k].rows {

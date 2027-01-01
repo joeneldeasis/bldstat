@@ -9,7 +9,8 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 packages="${BLOOD_PKG_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs}"
 [ -d "$packages" ] || { echo "linux-check: run 'blood check' here first to fetch packages" >&2; exit 1; }
 mkdir -p "$root/dist"
-exec docker run --rm -e MODE="$mode" -e BLOOD_CPU=generic \
+# Docker hides /proc/interrupts unless told not to.
+exec docker run --rm --security-opt systempaths=unconfined -e MODE="$mode" -e BLOOD_CPU=generic \
     -v "$root":/repo:ro -v "$packages":/packages:ro -v "bldstat-cache-$mode":/root/.cache -v "$root/dist":/out \
     -e BLOOD_OFFLINE=1 -e BLOOD_PKG_CACHE=/tmp/packages bldstat-linux sh -euc '
     mkdir -p /work/dist

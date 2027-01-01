@@ -128,7 +128,7 @@ pub fn act_rows(act: Report, a: Sample, b: Sample, p: Rows) -> Vec<Delta> {
             "disk" => allowed(p.devs, d.n),
             "net" => allowed(p.ifaces, d.n),
             "fs" => allowed(p.fss, d.n) || p.fss.contains(d.tags[0]),
-            "irq" => if p.ints.len() > 0 { p.ints.contains(d.n) } else { p.irq_sum == (d.n == "sum") },
+            "irq" => if p.ints.len() > 0 { p.ints.contains(d.n) } else { !p.irq_sum || d.n == "sum" },
             "psi" => d.n == act.key["pressure-".len()..],
             "sensors" => d.tags[0] == act.key["power-".len()..],
             _ => true,
@@ -141,10 +141,26 @@ pub fn act_rows(act: Report, a: Sample, b: Sample, p: Rows) -> Vec<Delta> {
         let row: Delta = d.clone()
         if act.key == "mounts" { row.n = d.tags[0].clone() }
         if act.set == "psi" { row.n = "" }
+        if act.set == "irq" { row = irq_row(d, all[0].tags, p) }
         out.push(row)
     }
     out
 }
+
+/// An interrupt's counts for the processors asked for, which are columns here. `known` names them all.
+priv fn irq_row(d: Delta, known: [str], p: Rows) -> Delta {
+    let (tags, v): (Vec<str>, Vec<Option<f64>>) = ([], [])
+    for t in known {
+        let wanted: bool = if t == "all" { p.together } else { p.every_cpu || p.cpus.contains(num(t[3..]) ?? std.u64.MAX) }
+        if !wanted { continue }
+        v.push(for i in 0..d.tags.len() { if d.tags[i] == t { break at(d, i) } } else { .None })
+        tags.push(t.clone())
+    }
+    Delta { n: d.n.clone(), tags, v, secs: d.secs }
+}
+
+/// A row without figures, to take the headings of `rows` from.
+pub fn headings_of(rows: [Delta]) -> Delta { Delta { n: "", tags: if rows.len() > 0 { rows[0].tags.clone() } else { [] }, v: [], secs: 0.0 } }
 
 // ── averages ──
 
@@ -222,7 +238,7 @@ pub fn figures(key: str, d: Delta) -> Vec<Item> {
             }
         },
         "tasks" => [each_sec(d, "proc/s", 0), each_sec(d, "cswch/s", 1)],
-        "interrupts" => [each_sec(d, "intr/s", 0)],
+        "interrupts" => { let out: Vec<Item> = []; for i in 0..d.tags.len() { out.push(each_sec(d, d.tags[i], i)) }; out },
         "swapping" => [each_sec(d, "pswpin/s", 8), each_sec(d, "pswpout/s", 9)],
         "paging" => [
             each_sec(d, "pgpgin/s", 0), each_sec(d, "pgpgout/s", 1), each_sec(d, "fault/s", 2), each_sec(d, "majflt/s", 3), each_sec(d, "pgfree/s", 4), each_sec(d, "pgscank/s", 5), each_sec(d, "pgscand/s", 6), each_sec(d, "pgsteal/s", 7),

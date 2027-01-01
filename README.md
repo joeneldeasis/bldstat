@@ -111,10 +111,10 @@ traffic, sensors, USB, serial ports, and a network filesystem that stops answeri
 with the real tools are part of the tests. They are not byte-for-byte replacements.
 [The differences are listed here](docs/commands.md#differences-from-df-and-free).
 
-`bstat io`, `cpu` and `proc` do the same for `iostat`, `mpstat` and `pidstat`, checked by 92 comparisons, with
+`bstat io`, `cpu` and `proc` do the same for `iostat`, `mpstat` and `pidstat`, checked by 94 comparisons, with
 [their own short list of differences](docs/commands.md#differences-from-iostat-mpstat-and-pidstat).
 
-The reports are checked against `sar` by 47 more comparisons, and traffic totals against `vnstat` and the kernel. Their
+The reports are checked against `sar` by 50 more comparisons, and traffic totals against `vnstat` and the kernel. Their
 differences are listed for [sar](docs/commands.md#differences-from-sar-and-sadf) and
 [vnStat](docs/commands.md#differences-from-vnstat). Bldstat cannot read history files made by either.
 
