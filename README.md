@@ -49,6 +49,16 @@ and [what each number means](docs/metrics.md) is in another.
 
 ## Install
 
+With [Homebrew](https://brew.sh), on an Apple silicon Mac with macOS 15 or later, or on Linux:
+
+```sh
+brew install joeneldeasis/tap/bldstat
+```
+
+To save history and daily traffic totals in the background, also run `brew services start bldstat`.
+
+### Without Homebrew
+
 Download the archive for your machine from the [releases page](https://github.com/joeneldeasis/bldstat/releases), then:
 
 ```sh
@@ -66,7 +76,7 @@ Each release has a `SHA256SUMS` file. Releases made while the repository is publ
 can check with `gh attestation verify FILE --repo joeneldeasis/bldstat`.
 
 **On macOS**, the program is not signed by Apple, so macOS may refuse to open a copy downloaded with a browser.
-Building from source avoids that.
+Installing with Homebrew or building from source avoids that.
 
 ### Build from source
 

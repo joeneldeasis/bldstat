@@ -330,7 +330,9 @@ can read it. Process names and command lines are never saved.
 
 ### Recording in the background
 
-The installer puts a timer in place that runs `bstat record` every five minutes, **switched off**. It prints the
+With Homebrew, `brew services start bldstat` records every five minutes, and `brew services stop bldstat` ends it.
+
+Without Homebrew, the installer puts a timer in place that runs `bstat record` every five minutes, **switched off**. It prints the
 command that switches it on. For an install in the default place:
 
 On Linux, as yourself:
