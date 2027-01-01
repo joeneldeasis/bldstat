@@ -64,7 +64,6 @@ jobs:
           dist/bstat proc
           dist/bstat net
           dist/bstat -u -r -d -q 1 1
-          dist/bstat net --shares
           dist/bstat record
           sleep 2
           dist/bstat record

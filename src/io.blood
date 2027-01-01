@@ -266,6 +266,8 @@ priv fn read_io() -> IoReading needs { std.sys.Fs, std.sys.Clock, Probe } {
         if whole.len() == 0 || whole.contains(node) { continue }
         d.parent = for w in whole { if node.starts_with(w) && on_disk("/sys/block/$w/$node") { break .Some(w.replace("!", "/")) } } else { .Some("") }
     }
+    // By name, as iostat lists them; the kernel puts device-mapper disks last.
+    disks.sort_by(|a: DiskIo, b: DiskIo| -> Ordering { a.name.cmp(b.name) })
     IoReading { cpus, disks, taken_ns }
 }
 

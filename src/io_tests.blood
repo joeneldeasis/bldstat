@@ -25,7 +25,7 @@ test "the plain report matches iostat's layout and sums" {
         io_machine()
         let (code, out, _) = io([])
         assert code == 0
-        assert out == "${TOP}avg-cpu:  %user   %nice %system %iowait  %steal   %idle\n           7.50    0.50    3.25    1.25    0.00   87.50\n\nDevice             tps    kB_read/s    kB_wrtn/s    kB_dscd/s    kB_read    kB_wrtn    kB_dscd\nsda               3.10       200.00        40.00         4.00     200000      40000       4000\ndm-0              0.00         0.00         0.00         0.00          4          0          0\n\n\n"
+        assert out == "${TOP}avg-cpu:  %user   %nice %system %iowait  %steal   %idle\n           7.50    0.50    3.25    1.25    0.00   87.50\n\nDevice             tps    kB_read/s    kB_wrtn/s    kB_dscd/s    kB_read    kB_wrtn    kB_dscd\ndm-0              0.00         0.00         0.00         0.00          4          0          0\nsda               3.10       200.00        40.00         4.00     200000      40000       4000\n\n\n"
     }
 }
 
@@ -80,4 +80,13 @@ test "a counter that was reset is unknown, and a new disk starts from nothing" {
     let g = disk_grown(.Some(before[0].clone()), now[0])
     assert g.read.ios is .None && g.write.ios == .Some(1)
     assert disk_grown(.None, now[0]).read.ios == .Some(2)
+}
+
+test "disks are listed by name, whatever order the kernel gives" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe } {
+        plant("/proc/diskstats", "8 0 sdb 2 0 8 1 2 0 8 1 0 1 1\n8 16 sda 2 0 8 1 2 0 8 1 0 1 1\n253 0 dm-0 2 0 8 1 2 0 8 1 0 1 1\n")
+        assert run_io("bstat", ["-d"]) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.find("dm-0")? < out.find("sda")? && out.find("sda")? < out.find("sdb")?
+    }
 }
