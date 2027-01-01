@@ -5,9 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
-## [0.2.0]
+## [0.2.0] - 2027-01-01
 
-Not yet published.
+The first version on GitHub. It includes everything listed under 0.1.0.
 
 ### Added
 
@@ -17,11 +17,12 @@ Not yet published.
 
 ### Fixed
 
+- `bstat proc -p` with `-U` no longer says that a process does not exist when it only belongs to someone else.
 - `bstat mem -s` and `bstat net -l` stop when the program reading their output closes.
 
-## [0.1.0]
+## 0.1.0
 
-First release, for Linux and macOS. Not yet published.
+For Linux and macOS. Never published on its own.
 
 ### Added
 
@@ -35,5 +36,4 @@ First release, for Linux and macOS. Not yet published.
 - A man page, shell completions, and scripts to install and uninstall.
 
 [Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/joeneldeasis/bldstat/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/joeneldeasis/bldstat/releases/tag/v0.1.0
+[0.2.0]: https://github.com/joeneldeasis/bldstat/releases/tag/v0.2.0

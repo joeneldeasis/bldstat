@@ -67,6 +67,10 @@ test "processes are chosen by number, name, user and activity" {
         assert proc(["-U", "ann", "-r"]).1.contains("     ann       200") && !proc(["-U", "ann", "-r"]).1.contains("  db\n")
         assert proc(["-U", "-r"]).1.contains("    root       300")
         assert proc(["-U", "nobody"]).0 == 1 && proc(["-p", "999"]).0 == 1
+        // It exists, but is someone else's: an empty list, not an error.
+        let (code, out, err) = proc(["-U", "root", "-p", "200"])
+        assert code == 0 && err == ""
+        assert out.contains("USER") && !out.contains("we b)")
         for bad in [["-C", "("], ["-p", "x"], ["-T", "SOME"], ["-o", "CSV"], ["1", "0"], ["-e", "ls"]] { assert proc(bad).0 == 2 }
     }
 }

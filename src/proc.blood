@@ -297,13 +297,15 @@ pub fn run_proc(name: str, args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clo
     // One process in one table reads better as a list, with its headings once.
     let single: bool = sheets.len() == 1 && !c.threads && !c.one_line && (match filter.pids { .Some(ids) => ids.len() == 1, .None => false })
     let want: procs.Want = procs.Want { threads: c.threads, io: c.disk, stack: c.stack, files: c.files, args: c.long, wait: c.usage || !some }
-    let origin: procs.TaskReading = try { filter.pick(procs.Procs.tasks(want)?) } catch {
+    let origin: procs.TaskReading = try { procs.Procs.tasks(want)? } catch {
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$me: ${terminal.sanitize_visible(path)}: ${reason(kind)}"); return 1 },
     }
-    if filter.pids is .Some(ids) && origin.tasks.len() == 0 {
+    let found: bool = match filter.pids { .Some(ids) => for t in origin.tasks { if ids.contains(t.pid.to_u64()) { break true } } else { false }, .None => true }
+    if filter.pids is .Some(ids) && !found {
         std.sys.Stdio.eprintln("$me: ${if ids.len() == 1 { "no such process" } else { "none of these processes exist" }}")
         return 1
     }
+    origin = filter.pick(origin)
     explain_hidden(me, origin, sheets)
     if c.threads && std.os.target() is .MacOs { std.sys.Stdio.eprintln("$me: threads are not listed on macOS") }
 
