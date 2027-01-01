@@ -16,10 +16,11 @@ same() {
     shift 2
     checks=$((checks + 1))
     # Free space can change between the two runs, so a difference must persist to count.
-    for _ in 1 2 3; do
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
         "$tool" "$@" 2>/dev/null | squeeze > "$work/theirs"
         "$bstat" "$ours" "$@" 2>/dev/null | squeeze > "$work/ours"
         cmp -s "$work/theirs" "$work/ours" && return
+        sleep 0.2
     done
     failed=$((failed + 1))
     echo "DIFFERENT: $tool $*"
