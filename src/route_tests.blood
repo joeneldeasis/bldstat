@@ -1,0 +1,47 @@
+namespace bldstat
+
+test "no arguments or live options open the live screen" {
+    assert route_of([]) == .Live
+    assert route_of(["--once"]) == .Live
+    assert route_of(["--interval", "500", "--json"]) == .Live
+    assert route_of(["--interval=500"]) == .Live
+}
+
+test "activity flags, a bare interval and days back are reports" {
+    assert route_of(["-u", "1", "5"]) == .Report
+    assert route_of(["1", "5"]) == .Report
+    assert route_of(["-d", "-1"]) == .Report
+    assert route_of(["--json", "-u"]) == .Report
+}
+
+test "every original name runs the same tool as its new name" {
+    let pairs = [
+        ("df", "disk"), ("free", "mem"), ("iostat", "io"), ("mpstat", "cpu"), ("pidstat", "proc"),
+        ("vnstat", "net"), ("cifsiostat", "net"),
+    ]
+    for (old, new) in pairs {
+        assert tool_named(old).is_some()
+        assert tool_named(old) == tool_named(new)
+    }
+}
+
+test "words are matched whole, never by prefix" {
+    assert route_of(["dis"]) == .Unknown { word: "dis" }
+    assert route_of(["diskk"]) == .Unknown { word: "diskk" }
+    assert route_of([""]) == .Unknown { word: "" }
+}
+
+test "help and version answer before anything else" {
+    assert route_of(["--help"]) == .Help
+    assert route_of(["help"]) == .Help
+    assert route_of(["--once", "--help"]) == .Help
+    assert route_of(["disk", "--help"]) == .Named { tool: .Disk }
+    assert route_of(["--version"]) == .Version
+}
+
+test "the program name follows what was typed" {
+    assert program_name("/usr/local/bin/bstat") == "bstat"
+    assert program_name("bstat") == "bstat"
+    assert program_name("./bldstat") == "bldstat"
+    assert program_name("") == "bldstat"
+}

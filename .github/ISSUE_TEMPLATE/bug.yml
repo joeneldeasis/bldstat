@@ -1,0 +1,37 @@
+name: Something is broken
+description: A crash, a wrong screen, or a command that does not do what it says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please remove user names, host names, addresses and private paths before posting.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: The exact command
+      placeholder: bstat disk -h
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Output of bstat --version
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System, version and processor
+      placeholder: Ubuntu 24.04, x86-64
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal program, for a problem with the live screen

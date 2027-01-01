@@ -1,0 +1,109 @@
+namespace bldstat
+
+priv fn stat_line(name: str, user: str) -> str {
+    "($name) S 1 1 1 0 -1 0 1000 500 20 10 $user 1000 300 100 20 0 2 0 777 20480000 250 0 0 0 0 0 0 0 0 0 0 0 0 0 17 3 0 0 40 2000 0\n"
+}
+
+/// Two processes, 1000 seconds after the start. 200 has a second thread; 300 belongs to someone
+/// else, so its I/O, stack and files cannot be read.
+priv fn proc_machine() needs { std.sys.Fs } {
+    plant("/proc/stat", "cpu0 0 0 0 1\ncpu1 0 0 0 1\nbtime 1\n")
+    plant("/proc/meminfo", "MemTotal: 1000000 kB\n")
+    plant("/proc/200/stat", "200 ${stat_line("we b)", "12000")}")
+    plant("/proc/200/status", "Uid:\t1000\t0\t0\t0\nVmRSS:\t 100000 kB\nvoluntary_ctxt_switches:\t5000\nnonvoluntary_ctxt_switches:\t1000\n")
+    plant("/proc/200/io", "read_bytes: 1024000\nwrite_bytes: 2048000\ncancelled_write_bytes: 0\n")
+    plant("/proc/200/schedstat", "1 50000000000 3\n")
+    plant("/proc/200/smaps", "0-1 rw-p 0 00:00 0 [heap]\nSize: 4 kB\nReferenced: 4 kB\n2-3 rw-p 0 00:00 0 [stack]\nSize: 132 kB\nReferenced: 24 kB\n")
+    plant("/proc/200/cmdline", "/bin/web\u{0}--port\u{0}8\n0\u{0}")
+    for f in ["0", "1", "2"] { plant("/proc/200/fd/$f", "") }
+    for t in ["200", "201"] { plant("/proc/200/task/$t/stat", "$t ${stat_line("web-$t", "6000")}"); plant("/proc/200/task/$t/status", "Uid:\t1000\t0\t0\t0\n") }
+    plant("/proc/300/stat", "300 ${stat_line("db", "0")}")
+    plant("/proc/300/status", "Uid:\t0\t0\t0\t0\nVmRSS:\t 1 kB\n")
+}
+
+priv fn proc(args: [str]) -> (u8, str, str) needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let code: u8 = run_proc("bstat", args)
+        (code, std.sys.Stdio.Capture.stdout_text() ?? "", std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+test "processor time matches pidstat, without guest time in %usr" {
+    provide { std.sys.MemFs } {
+        proc_machine()
+        let out = proc(["-p", "200"]).1
+        assert out.contains("\n10:20:30      UID       PID    %usr %system  %guest   %wait    %CPU   CPU  Command\n10:20:30     1000       200   10.00    1.00    2.00    5.00   13.00     3  we b)\n")
+        assert proc(["-I", "-p", "200"]).1.contains("    6.50     3  we b)")
+    }
+}
+
+test "memory, disk, stack, switches, files and policy" {
+    provide { std.sys.MemFs } {
+        proc_machine()
+        assert proc(["-r", "-p", "200"]).1.contains("       200      1.00      0.02   20000  100000  10.00  we b)\n")
+        assert proc(["-d", "-p", "200"]).1.contains("       200      1.00      2.00      0.00      40  we b)\n")
+        assert proc(["-s", "-p", "200"]).1.contains("       200     132      24  we b)\n")
+        assert proc(["-w", "-p", "200"]).1.contains("       200      5.00      1.00  we b)\n")
+        assert proc(["-v", "-p", "200"]).1.contains("       200       2       3  we b)\n")
+        assert proc(["-R", "-p", "200"]).1.contains("       200    0 NORMAL  we b)\n")
+        assert proc(["-T", "CHILD", "-u", "-r", "-p", "200"]).1.contains("       200    103000     11000") && proc(["-T", "CHILD", "-r", "-p", "200"]).1.contains("       200      1500        30  we b)\n")
+    }
+}
+
+test "what cannot be read is a dash, and said once" {
+    provide { std.sys.MemFs } {
+        proc_machine()
+        let (code, out, err) = proc(["-d", "-v", "-p", "300"])
+        assert code == 0 && out.contains("       300         -         -         -      40  db\n") && out.contains("       300       2       -  db\n")
+        assert err.contains("hidden from this user")
+    }
+}
+
+test "processes are chosen by number, name, user and activity" {
+    provide { std.sys.MemFs } {
+        proc_machine()
+        assert !proc(["-d"]).1.contains("nosuch")
+        assert proc(["-C", "db", "-r"]).1.contains("  db\n") && !proc(["-C", "db", "-r"]).1.contains("we b)")
+        assert proc(["-U", "ann", "-r"]).1.contains("     ann       200") && !proc(["-U", "ann", "-r"]).1.contains("  db\n")
+        assert proc(["-U", "-r"]).1.contains("    root       300")
+        assert proc(["-U", "nobody"]).0 == 1 && proc(["-p", "999"]).0 == 1
+        for bad in [["-C", "("], ["-p", "x"], ["-T", "SOME"], ["-o", "CSV"], ["1", "0"], ["-e", "ls"]] { assert proc(bad).0 == 2 }
+    }
+}
+
+test "threads follow their process, and -h puts everything on one line" {
+    provide { std.sys.MemFs } {
+        proc_machine()
+        let out = proc(["-t", "-G", "we", "-u"]).1
+        assert out.contains("      TGID       TID") && out.contains("       200         -   10.00") && out.contains("         -       201    4.00") && out.contains("  |__web-201\n")
+        let one = proc(["-h", "-r", "-d", "-p", "200"]).1
+        assert one.contains("# Time        UID       PID  minflt/s  majflt/s     VSZ     RSS   %MEM   kB_rd/s")
+    }
+}
+
+test "commands cannot drive the terminal, and JSON is whole" {
+    provide { std.sys.MemFs } {
+        proc_machine()
+        let long = proc(["-l", "-p", "200"]).1
+        assert long.contains("  /bin/web --port 8") && long.lines().len() == 4
+        let text = proc(["--json", "-l", "-u", "-r", "-p", "ALL"]).1
+        let _ = std.json.decode<std.json.Value>(text)?
+        assert text.contains("\"pid\": 200") && text.contains("\"cpu\": 13.00") && text.contains("\"processor\": 3") && text.contains("\"wait\": null")
+    }
+}
+
+priv fn one_task(start: u64, user: u64) -> procs.TaskReading {
+    let t: procs.Task = procs.Task {
+        pid: 5, uid: 0, name: "a", start, counts: Vec.filled<Option<u64>>(procs.COUNTS, .Some(user)), levels: Vec.filled<Option<u64>>(procs.LEVELS, .Some(user)),
+    }
+    procs.TaskReading { tasks: [t], taken_ns: 0, now_unix: 0, ncpu: 1, mem_total: 1 }
+}
+
+test "growth between readings, and a reused number starts again" {
+    assert doing(.Some(one_task(1, 10)), one_task(1, 15))[0].grown[0] == .Some(5)
+    assert doing(.Some(one_task(1, 10)), one_task(2, 3))[0].grown[0] == .Some(3)
+    let seen: Map<u64, Tally> = Map.new()
+    tally(mut seen, doing(.None, one_task(1, 10)))
+    tally(mut seen, doing(.None, one_task(1, 20)))
+    assert seen.get_cloned(10) is .Some(t) && t.n == 2 && t.sums[0] == .Some(30)
+}

@@ -1,0 +1,102 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 publishes a release. Running it by hand only builds the archives.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: The tag, the package and the changelog must agree
+        if: github.event_name == 'push'
+        run: |
+          version=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "::error::tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+          grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no entry for $version"; exit 1; }
+
+  test:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, platform: macos-arm64, target: '' }
+          - { os: ubuntu-24.04, platform: linux-x86_64, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      # Runs on any processor of this kind, not only ones like the build machine's.
+      BLOOD_CPU: generic
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          scripts/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Install musl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-18 lld-18 musl-dev musl-tools
+      - name: Build
+        run: |
+          mkdir -p dist
+          blood build bldstat.main ${TARGET:+--target "$TARGET"} -o dist/bldstat
+          scripts/package.sh dist/bldstat "$PLATFORM"
+      - name: Install from the archive and remove it again
+        run: scripts/install-test.sh dist/release/*.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/release/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Write checksums and notes
+        run: |
+          (cd release && sha256sum -- *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          awk -v want="## [${GITHUB_REF_NAME#v}]" 'index($0, "## [") == 1 { on = index($0, want) == 1; next } /^\[.*\]: / { on = 0 } on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: release/*.tar.gz
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "Bldstat ${GITHUB_REF_NAME#v}" --notes-file notes.md

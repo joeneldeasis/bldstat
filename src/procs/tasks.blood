@@ -1,0 +1,209 @@
+/// Everything `bstat proc` can show about a process or thread. The counters are kept as lists, so
+/// the growth between two readings is worked out the same way for all of them.
+namespace bldstat.procs
+
+/// Places in `Task.counts`: figures that only grow. Times are in nanoseconds, sizes in bytes. The
+/// `WITH_` ones add the children a process has waited for.
+pub const USER: u64 = 0
+pub const SYSTEM: u64 = 1
+pub const GUEST: u64 = 2
+pub const WAITED: u64 = 3
+pub const MINOR: u64 = 4
+pub const MAJOR: u64 = 5
+pub const READ: u64 = 6
+pub const WRITTEN: u64 = 7
+pub const CANCELLED: u64 = 8
+pub const IO_TICKS: u64 = 9
+pub const SWITCHES: u64 = 10
+pub const FORCED: u64 = 11
+pub const WITH_USER: u64 = 12
+pub const WITH_SYSTEM: u64 = 13
+pub const WITH_GUEST: u64 = 14
+pub const WITH_MINOR: u64 = 15
+pub const WITH_MAJOR: u64 = 16
+pub const COUNTS: u64 = 17
+
+/// Places in `Task.levels`: figures that go up and down. Sizes are in bytes.
+pub const VIRT: u64 = 0
+pub const RESIDENT: u64 = 1
+pub const STACK: u64 = 2
+pub const STACK_USED: u64 = 3
+pub const THREADS: u64 = 4
+pub const FILES: u64 = 5
+pub const LEVELS: u64 = 6
+
+pub struct Task {
+    pub pid: u32,
+    /// The process a thread belongs to. `None` for a process itself.
+    pub of: Option<u32> = .None,
+    /// Who started it.
+    pub uid: u32,
+    pub name: str,
+    pub args: Vec<str> = [],
+    /// Tells a process from a later one with the same number.
+    pub start: u64,
+    pub counts: Vec<Option<u64>>,
+    pub levels: Vec<Option<u64>>,
+    /// The processor it last ran on.
+    pub processor: Option<u64> = .None,
+    pub rt_priority: Option<u64> = .None,
+    pub policy: Option<u64> = .None,
+}
+
+pub struct TaskReading { pub tasks: Vec<Task>, pub taken_ns: u64, pub now_unix: i64, pub ncpu: u64, pub mem_total: u64 }
+
+/// The parts that take extra files to read, asked for only when they will be shown.
+@derive(Copy)
+pub struct Want { pub threads: bool = false, pub io: bool = false, pub stack: bool = false, pub files: bool = false, pub args: bool = false, pub wait: bool = false }
+
+/// `/proc/<pid>/stat` with every field after the name as a number, or `None` for one that is not.
+pub struct StatFields { pub name: str, pub n: Vec<Option<u64>> }
+
+pub fn stat_fields(b: [u8]) -> Option<StatFields> {
+    let open: u64 = for i in 0..b.len { if b[i] == '(' { break i } } else { return .None }
+    // The last `)`, because a process can put one in its own name.
+    let close: u64 = for i in 0..b.len { if b[b.len - 1 - i] == ')' { break b.len - 1 - i } } else { return .None }
+    if close < open { return .None }
+    let n: Vec<Option<u64>> = []
+    for w in bldstat.words(std.text.from_utf8_lossy(b[close + 1..b.len]).trim()) { n.push(bldstat.num(w)) }
+    if n.len() < 22 { return .None }
+    .Some(StatFields { name: std.text.from_utf8_lossy(b[open + 1..close]), n })
+}
+
+pub fn StatFields.at(f: StatFields, i: u64) -> Option<u64> { if i < f.n.len() { f.n[i] } else { .None } }
+
+/// Ticks as nanoseconds.
+priv fn ticks(n: Option<u64>) -> Option<u64> { .Some(std.u64.saturating_mul(n?, 1_000_000_000 / LINUX_HZ)) }
+
+priv fn plus(a: Option<u64>, b: Option<u64>) -> Option<u64> { .Some(std.u64.saturating_add(a?, b?)) }
+
+/// A task from its `stat` and `status`, before the files that `Want` asks for.
+pub fn task_of(pid: u32, f: StatFields, status: [u8]) -> Task {
+    let counts: Vec<Option<u64>> = Vec.filled<Option<u64>>(COUNTS, .None)
+    let (user, system, guest): (Option<u64>, Option<u64>, Option<u64>) = (ticks(f.at(11)), ticks(f.at(12)), ticks(f.at(40)))
+    counts[USER] = user
+    counts[SYSTEM] = system
+    counts[GUEST] = guest
+    counts[MINOR] = f.at(7)
+    counts[MAJOR] = f.at(9)
+    counts[IO_TICKS] = f.at(39)
+    counts[SWITCHES] = key_number(status, "voluntary_ctxt_switches")
+    counts[FORCED] = key_number(status, "nonvoluntary_ctxt_switches")
+    counts[WITH_USER] = plus(user, ticks(f.at(13)))
+    counts[WITH_SYSTEM] = plus(system, ticks(f.at(14)))
+    counts[WITH_GUEST] = plus(guest, ticks(f.at(41)))
+    counts[WITH_MINOR] = plus(f.at(7), f.at(8))
+    counts[WITH_MAJOR] = plus(f.at(9), f.at(10))
+    let levels: Vec<Option<u64>> = Vec.filled<Option<u64>>(LEVELS, .None)
+    levels[VIRT] = f.at(20)
+    // A kernel thread has no memory of its own, so its status has no such line.
+    levels[RESIDENT] = .Some(key_number(status, "VmRSS") ?? 0)
+    levels[THREADS] = f.at(17)
+    Task { pid, uid: parse_linux_status(status).ruid, name: f.name.clone(), start: f.at(19) ?? 0, counts, levels, processor: f.at(36), rt_priority: f.at(37), policy: f.at(38) }
+}
+
+/// The stack's size and the part in use, from `/proc/<pid>/smaps`.
+pub fn parse_stack(text: str) -> (Option<u64>, Option<u64>) {
+    let inside: bool = false
+    let size: Option<u64> = .None
+    for line in text.lines() {
+        if line.ends_with("[stack]") { inside = true; continue }
+        if !inside { continue }
+        if line.starts_with("Size:") { size = bldstat.num_at(bldstat.words(line), 1) }
+        if line.starts_with("Referenced:") {
+            let used: Option<u64> = bldstat.num_at(bldstat.words(line), 1)
+            return (.Some(std.u64.saturating_mul(size ?? 0, 1024)), .Some(std.u64.saturating_mul(used ?? 0, 1024)))
+        }
+    }
+    (.Some(0), .Some(0))
+}
+
+/// Adds what `w` asks for from the files under `dir`. A file this user may not read leaves its
+/// figures unknown.
+priv fn fill(mut t: Task, dir: str, w: Want, mut buf: std.bytes.Bytes) needs { std.sys.Fs } {
+    if w.io && slurp("$dir/io", mut buf) {
+        t.counts[READ] = key_number(buf.view_of(), "read_bytes")
+        t.counts[WRITTEN] = key_number(buf.view_of(), "write_bytes")
+        t.counts[CANCELLED] = key_number(buf.view_of(), "cancelled_write_bytes")
+    }
+    if w.wait && slurp("$dir/schedstat", mut buf) { t.counts[WAITED] = bldstat.num_at(bldstat.words(std.text.from_utf8_lossy(buf.view_of()).trim()), 1) }
+    if w.stack && slurp("$dir/smaps", mut buf) {
+        let (size, used) = parse_stack(std.text.from_utf8_lossy(buf.view_of()))
+        t.levels[STACK] = size
+        t.levels[STACK_USED] = used
+    }
+    if w.files {
+        let list: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$dir/fd")
+        t.levels[FILES] = match list { .Some(l) => .Some(l.len()), .None => .None }
+    }
+}
+
+/// The entries whose names are numbers, in order.
+priv fn numbers(entries: [std.sys.DirEntry]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for e in entries { if bldstat.num(e.name) is .Some(n) { out.push(n) } }
+    out.sort()
+    out
+}
+
+/// One reading of Linux's `/proc`. A task that ends while it is being read is left out.
+pub fn linux_tasks(taken_ns: u64, now_unix: i64, w: Want) -> TaskReading needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    std.sys.Fs.read_into("/proc/stat", mut buf)?
+    let (_boot, ncpu) = parse_proc_stat(buf.view_of())
+    buf.clear()
+    std.sys.Fs.read_into("/proc/meminfo", mut buf)?
+    let mem_total: u64 = key_number(buf.view_of(), "MemTotal") ?? 0
+    let status: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2048)
+    let tasks: Vec<Task> = []
+    for pid in numbers(std.sys.Fs.list("/proc")?) {
+        let dir: str = "/proc/$pid"
+        if !slurp("$dir/stat", mut buf) { continue }
+        let .Some(f) = stat_fields(buf.view_of()) else { continue }
+        if !slurp("$dir/status", mut status) { continue }
+        let t: Task = task_of(pid.to_u32(), f, status.view_of())
+        fill(mut t, dir, w, mut buf)
+        if w.args && slurp("$dir/cmdline", mut buf) { t.args = parse_cmdline(buf.view_of()) }
+        tasks.push(t)
+        if !w.threads { continue }
+        let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$dir/task")
+        let .Some(threads) = listed else { continue }
+        for tid in numbers(threads) {
+            let under: str = "$dir/task/$tid"
+            if !slurp("$under/stat", mut buf) { continue }
+            let .Some(tf) = stat_fields(buf.view_of()) else { continue }
+            if !slurp("$under/status", mut status) { continue }
+            let one: Task = task_of(tid.to_u32(), tf, status.view_of())
+            one.of = .Some(pid.to_u32())
+            fill(mut one, under, w, mut buf)
+            tasks.push(one)
+        }
+    }
+    TaskReading { tasks, taken_ns, now_unix, ncpu: std.num.max<u64>(ncpu.to_u64(), 1), mem_total }
+}
+
+/// The same from a macOS reading. It keeps no guest or waiting time, switches, stack sizes or
+/// scheduling policy for each process, and hides most figures of other users' processes.
+pub fn darwin_tasks(r: Reading) -> TaskReading needs { bldstat.Probe } {
+    let tasks: Vec<Task> = []
+    for p in r.procs {
+        let counts: Vec<Option<u64>> = Vec.filled<Option<u64>>(COUNTS, .None)
+        let levels: Vec<Option<u64>> = Vec.filled<Option<u64>>(LEVELS, .None)
+        if bldstat.Probe.proc_detail(p.pid) is .Some(d) {
+            counts[USER] = .Some(d.user_ns)
+            counts[SYSTEM] = .Some(d.system_ns)
+            // Faults include the ones that had to read a page in.
+            counts[MINOR] = .Some(std.u64.saturating_sub(d.faults, d.page_ins))
+            counts[MAJOR] = .Some(d.page_ins)
+            levels[RESIDENT] = .Some(p.rss_bytes)
+            levels[THREADS] = .Some(d.threads)
+            levels[FILES] = .Some(d.files)
+            levels[VIRT] = p.virt
+        }
+        counts[READ] = p.read
+        counts[WRITTEN] = p.written
+        tasks.push(Task { pid: p.pid, uid: p.ruid, name: p.name.clone(), args: p.args.clone(), start: p.start_unix.to_u64() * 1_000_000 + p.start_usec.to_u64(), counts, levels })
+    }
+    tasks.sort_by(|a: Task, b: Task| -> Ordering { a.pid.cmp(b.pid) })
+    TaskReading { tasks, taken_ns: r.taken_ns, now_unix: r.now_unix, ncpu: std.num.max<u64>(r.ncpu.to_u64(), 1), mem_total: r.mem_total }
+}

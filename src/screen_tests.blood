@@ -1,0 +1,238 @@
+namespace bldstat
+
+priv fn press(mut s: Screen, code: u32) -> Act { s.on_event(terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS }) }
+priv fn typed(mut s: Screen, text: str) { for i in 0..text.len() { let _ = press(mut s, text.byte(i).to_u32()) } }
+priv fn f(n: u32) -> u32 { terminal.KEY_F1 + n - 1 }
+
+/// A screen that has seen two readings of the pretend machine.
+priv fn sample(cols: u64, rows: u64) -> Screen needs { std.sys.Fs, std.sys.Clock, Probe, procs.Procs } {
+    plant("/proc/stat", "cpu0 100 0 0 100\ncpu1 0 0 0 200\n")
+    plant("/proc/meminfo", "MemTotal: 16777216 kB\nMemFree: 1000000 kB\nMemAvailable: 8388608 kB\nBuffers: 1 kB\nCached: 2 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+    plant("/proc/net/dev", "a\nb\n lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n eth0: 9000 1 0 0 0 0 0 0 5 1 0 0 0 0 0 0\n")
+    plant("/proc/self/mountinfo", MOUNTINFO)
+    let s: Screen = Screen { width: cols, height: rows }
+    let all: Collector = try { Collector.open(false)? } catch { std.sys.IoError { .. } => { assert false; return s } }
+    try { s.apply(all.refresh(false)?) } catch { std.sys.IoError { .. } => assert false }
+    s
+}
+
+priv fn row_text(g: terminal.Grid, y: u64) -> str {
+    let out: str = ""
+    for x in 0..g.cols { out.push(terminal.cell_text(g, x, y)) }
+    out
+}
+
+priv fn drawn(s: Screen) -> str {
+    let g: terminal.Grid = terminal.new_grid(s.width, s.height)
+    paint(mut g, s)
+    let out: str = ""
+    for y in 0..s.height { out.push(row_text(g, y)); out.push("\n") }
+    out
+}
+
+priv fn pid_at(s: Screen) -> u32 { match s.cursor_row() { .Some(i) => s.rows[i].pid, .None => 0 } }
+
+test "the screen shows every subject, and its columns fit the window" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(120, 30)
+        let text = drawn(s)
+        for part in ["Mem", "Swp", "8.0G/16G", "Load", "1.20 0.98 0.75", "Disk", "Net", "eth0", "Processes", "READ/s", "COMMAND", "worker", "F10"] { assert text.contains(part) }
+        for w in [40u64, 50, 64, 79, 80, 96, 200] {
+            for h in [10u64, 12, 24, 60] {
+                let _ = s.resize(w, h)
+                for t in TABS { s.tab = t; assert drawn(s).contains("Processes") }
+            }
+        }
+        s.resize(39, 9)
+        assert drawn(s).contains("Window too small")
+    }
+}
+
+test "graphics and battery appear only when there are any" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(100, 30)
+        assert !drawn(s).contains("GPU") && !drawn(s).contains("Bat ")
+        s.hardware = Hardware { gpus: [Gpu { name: "Card\u{1b}[31m", busy_percent: .Some(5) }, Gpu { name: "Busy", busy_percent: .Some(40), used_bytes: .Some(1 << 30) }], batteries: [Battery { percent: 62, state: .Discharging, minutes: .Some(237) }] }
+        for part in ["GPU Busy", "40%", "1.0G used", "Bat", "62%", "3:57 left"] { assert drawn(s).contains(part) }
+        s.tab = .System
+        for part in ["Graphics", "Battery", "62%, 3:57 left"] { assert drawn(s).contains(part) }
+        assert !drawn(s).contains("\u{1b}")
+        for w in [40u64, 56, 80, 200] { let _ = s.resize(w, 24); assert drawn(s).contains("Processes") }
+    }
+}
+
+test "the cursor follows its process when the order changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(100, 30)
+        let _ = press(mut s, 'N')
+        assert pid_at(s) == 1
+        let _ = press(mut s, terminal.KEY_DOWN)
+        assert pid_at(s) == 200
+        let _ = press(mut s, 'I')
+        assert pid_at(s) == 200 && s.cursor == 2
+        let _ = press(mut s, 'T')
+        assert s.cursor == 0 && pid_at(s) == 200
+        let _ = press(mut s, 'M')
+        assert s.rows[s.lines[0].row].pid == 300
+    }
+}
+
+test "filter, search, user and tree" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(100, 30)
+        let _ = press(mut s, f(4))
+        typed(mut s, "WORK")
+        assert s.lines.len() == 1 && pid_at(s) == 201
+        let _ = press(mut s, terminal.KEY_BACKSPACE)
+        assert s.view.filter == "WOR"
+        let _ = press(mut s, terminal.KEY_ENTER)
+        assert s.modal is .None && s.lines.len() == 1
+        let _ = press(mut s, terminal.KEY_ESCAPE)
+        assert s.lines.len() == 4
+        let _ = press(mut s, '/')
+        typed(mut s, "db")
+        assert pid_at(s) == 300 && s.lines.len() == 4
+        let _ = press(mut s, terminal.KEY_ENTER)
+        let _ = press(mut s, 'u')
+        let _ = press(mut s, terminal.KEY_DOWN)
+        let _ = press(mut s, terminal.KEY_ENTER)
+        assert s.view.user == .Some("ann") && s.lines.len() == 3
+        let _ = press(mut s, terminal.KEY_ESCAPE)
+        let _ = press(mut s, f(5))
+        assert drawn(s).contains("└")
+    }
+}
+
+test "a signal needs a menu and a confirmation, and names the process it was opened on" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(100, 30)
+        let _ = press(mut s, 'N')
+        let _ = press(mut s, terminal.KEY_DOWN)
+        assert press(mut s, f(9)) is .Stay
+        assert drawn(s).contains("Signal 200 web")
+        assert press(mut s, 'q') is .Stay
+        assert s.modal is .None
+        let _ = press(mut s, f(9))
+        // The list changing underneath does not change whom the menu is about.
+        s.view.reverse = true
+        s.rearrange()
+        let _ = press(mut s, terminal.KEY_DOWN)
+        let act = press(mut s, terminal.KEY_ENTER)
+        assert act == Act.Send { pid: 200, start: procs.StartTime { secs: 1200, usec: 0 }, sig: .Kill }
+        let _ = press(mut s, f(9))
+        s.resize(30, 8)
+        assert press(mut s, terminal.KEY_ENTER) is .Stay
+        assert s.modal is .None
+    }
+}
+
+test "renice asks for one step and stops at the limits" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(100, 30)
+        let _ = press(mut s, 'N')
+        assert press(mut s, f(8)) == Act.Renice { pid: 1, start: procs.StartTime { secs: 1001, usec: 0 }, nice: 1 }
+        s.rows[s.lines[0].row].nice = .Some(20)
+        assert press(mut s, f(8)) is .Stay
+        s.rows[s.lines[0].row].nice = .None
+        assert press(mut s, f(7)) is .Stay
+        assert s.status is .Some(_)
+    }
+}
+
+test "a reused pid is never touched" {
+    provide { std.sys.MemFs, FakeProcs } {
+        let right = procs.StartTime { secs: 1200, usec: 0 }
+        let (said, tone) = send_checked(200, procs.StartTime { secs: 1199, usec: 0 }, .Kill)
+        assert said == NOTHING_SENT && tone is .Error
+        assert renice_checked(999, right, 5).0 == NOTHING_SENT
+        assert !(std.sys.Fs.exists("/sent")?)
+        assert send_checked(200, right, .Term).1 is .Info
+        assert std.sys.Fs.read_text("/sent")? == "TERM 200"
+        assert renice_checked(200, right, 5).1 is .Info
+        assert std.sys.Fs.read_text("/sent")? == "nice 200 5"
+        assert send_checked(300, procs.StartTime { secs: 1300, usec: 0 }, .Term).0.contains("not permitted")
+        assert renice_checked(200, right, -1).0.contains("not permitted")
+    }
+}
+
+test "quit keys, tabs and the interface picker" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(100, 30)
+        assert press(mut s, 'q') is .Quit
+        assert press(mut s, f(10)) is .Quit
+        assert s.on_event(terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }) is .Quit
+        let _ = press(mut s, terminal.KEY_TAB)
+        assert s.tab is .Disks && drawn(s).contains("MOUNTED ON") && drawn(s).contains("not responding")
+        // Process keys do nothing where no process is shown.
+        let _ = press(mut s, f(9))
+        assert s.modal is .None
+        let _ = press(mut s, '3')
+        assert drawn(s).contains("INTERFACE") && drawn(s).contains("eth0 down")
+        let _ = press(mut s, 'n')
+        assert s.picked_iface == .Some("lo")
+        let _ = press(mut s, '4')
+        assert drawn(s).contains("Uptime")
+        for _ in 0..200 { let _ = press(mut s, terminal.KEY_DOWN) }
+        assert s.offset < body_lines(s)
+        let _ = press(mut s, f(1))
+        assert drawn(s).contains("Keys")
+    }
+}
+
+test "in a container its own limit comes first, and a key shows the host" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(110, 30)
+        assert !drawn(s).contains("Container")
+        let .Some(host) = read_memory() else { assert false; return }
+        s.limits = Limits { memory: .Some(Memory { total: 1 << 28, used: 1 << 27, ..host }), cpu_hundredths: .Some(150) }
+        let text = drawn(s)
+        assert text.contains("Container limits") && text.contains("1.50 cores") && text.contains("128M/256M")
+        let _ = press(mut s, 'c')
+        assert drawn(s).contains("8.0G/16G")
+    }
+}
+
+test "names from the system cannot drive the terminal" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(100, 30)
+        s.rows[0].args = ["evil\u{1b}[31m"]
+        s.rows[0].user = "\u{1b}]0;x"
+        assert !drawn(s).contains("\u{1b}") && !render_plain(s, 0).contains("\u{1b}") && !render_json(s, 0).contains("\u{1b}")
+    }
+}
+
+test "traffic graphs scale to their largest value" {
+    assert spark([0, 50, 100], 4) == " ▁▄█"
+    let g = graph([0, 100, 50], 3, 2)
+    assert g[0] == " █ " && g[1] == " ██"
+    assert spark([], 2) == "  "
+}
+
+test "settings: good, bad and missing" {
+    let (s, none) = parse_settings("refresh_seconds = 2\ncolor = \"never\"\ninterface = \"en1\"\nnetwork_unit = \"bits\"\n")
+    assert none.len() == 0 && s.refresh_ms == 2000 && !s.color && s.interface == .Some("en1") && s.bits
+    let (d, notes) = parse_settings("refresh_seconds = 0\ncolor = 3\nsurprise = true\nnetwork_unit = \"bits\"\n")
+    assert d.refresh_ms == 1500 && d.color && d.bits && notes.len() == 3
+    let (_, broken) = parse_settings("refresh_seconds = = 1")
+    assert broken.len() == 1 && broken[0].starts_with("line 1")
+    assert interval_ms(0.0 / 0.0) is .None && interval_ms(0.1) == .Some(100)
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        assert load_settings(.None).1.len() == 0
+        assert load_settings(.Some("/nope.toml")).1.len() == 1
+        plant("/my.toml", "refresh_seconds = 5")
+        assert load_settings(.Some("/my.toml")).0.refresh_ms == 5000
+    }
+}
+
+test "a snapshot is JSON with null for what is unknown" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(100, 30)
+        let text = render_json(s, 2)
+        let doc = std.json.decode<std.json.Value>(text)?
+        assert text.contains("\"cpu_percent\":null") && text.contains("\"busy_percent\"") == (s.rates.disks.len() > 0)
+        assert text.contains("\"name\":\"eth0\"")
+        let plain_text = render_plain(s, 2)
+        assert plain_text.contains("Load   1.20") && plain_text.lines().len() > 8
+        let _ = doc
+    }
+}

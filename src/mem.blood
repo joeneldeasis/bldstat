@@ -1,0 +1,172 @@
+/// `bstat mem`: memory and swap, with the options and figures of `free`.
+namespace bldstat
+
+@derive(cli.Command, Copy)
+pub enum MemUnit {
+    /// Count in bytes
+    @cli.Command(flag: true, short: "b") Bytes,
+    /// Count in kibibytes (the default)
+    @cli.Command(flag: true, short: "k") Kibi,
+    /// Count in mebibytes
+    @cli.Command(flag: true, short: "m") Mebi,
+    /// Count in gibibytes
+    @cli.Command(flag: true, short: "g") Gibi,
+    /// Count in tebibytes
+    @cli.Command(flag: true) Tebi,
+    /// Count in pebibytes
+    @cli.Command(flag: true) Pebi,
+    /// Count in kilobytes
+    @cli.Command(flag: true) Kilo,
+    /// Count in megabytes
+    @cli.Command(flag: true) Mega,
+    /// Count in gigabytes
+    @cli.Command(flag: true) Giga,
+    /// Count in terabytes
+    @cli.Command(flag: true) Tera,
+    /// Count in petabytes
+    @cli.Command(flag: true) Peta,
+}
+
+/// Show memory and swap, like free.
+@derive(cli.Command, Copy)
+pub struct MemCli {
+    @cli.Command(exclusive: true) pub unit: Option<MemUnit>,
+    /// Sizes like 1.5Gi
+    @cli.Command(short: "h") pub human: bool,
+    /// Use powers of 1000 instead of 1024
+    pub si: bool,
+    /// Show low and high memory
+    @cli.Command(short: "l") pub lohi: bool,
+    /// Print one line
+    @cli.Command(short: "L") pub line: bool,
+    /// Add a line with RAM and swap together
+    @cli.Command(short: "t") pub total: bool,
+    /// Show memory promised to programs
+    @cli.Command(short: "v") pub committed: bool,
+    /// Show buffers and cache separately
+    @cli.Command(short: "w") pub wide: bool,
+    /// Repeat every SECONDS
+    @cli.Command(short: "s", value_name: "SECONDS") pub seconds: Option<f64>,
+    /// Stop after COUNT reports
+    @cli.Command(short: "c", value_name: "COUNT") pub count: Option<u64>,
+    /// Inside a container, show its own limits instead of the host's memory
+    pub container: bool,
+    /// Exit with status 3 when more than PCT percent of memory is used
+    @cli.Command(value_name: "PCT") pub warn: Option<u64>,
+    /// Print JSON, in bytes
+    pub json: bool,
+}
+
+/// How amounts are written: whole units, or short human sizes.
+@derive(Copy, std.Eq, std.Show)
+pub enum Amount { Units { size: u64 }, Human { base: u64 } }
+
+pub fn amount_of(c: MemCli) -> Amount {
+    let base: u64 = if c.si { 1000 } else { 1024 }
+    if c.human { return .Human { base } }
+    let (b, power): (u64, u64) = match c.unit {
+        .Some(.Bytes) => (1, 0), .None | .Some(.Kibi) => (base, 1), .Some(.Mebi) => (base, 2), .Some(.Gibi) => (base, 3),
+        .Some(.Tebi) => (base, 4), .Some(.Pebi) => (base, 5), .Some(.Kilo) => (1000, 1), .Some(.Mega) => (1000, 2),
+        .Some(.Giga) => (1000, 3), .Some(.Tera) => (1000, 4), .Some(.Peta) => (1000, 5),
+    }
+    let size: u64 = 1
+    for _ in 0..power { size = size * b }
+    .Units { size }
+}
+
+/// A short size: one decimal where it fits the column, otherwise whole units rounded down.
+pub fn human_short(n: u64, base: u64) -> str {
+    if n < 1000 { return "${n}B" }
+    let letters: str = "KMGTPE"
+    let tail: str = if base == 1024 { "i" } else { "" }
+    let unit: f64 = 1.0
+    for i in 0..letters.len() {
+        unit = unit * base.to_f64()
+        let value: f64 = n.to_f64() / unit
+        let fine: str = std.text.fmt_f64_fixed_ties_even(value, 1)
+        if fine.len() <= 3 { return "$fine${letters[i..i + 1]}$tail" }
+        let whole: str = "${value.to_u64()}"
+        if whole.len() <= 3 { return "$whole${letters[i..i + 1]}$tail" }
+    }
+    "${n}B"
+}
+
+pub fn Amount.show(a: Amount, n: u64) -> str {
+    match a { .Units { size } => "${n / size}", .Human { base } => human_short(n, base) }
+}
+
+priv fn mem_line(label: str, cells: [Option<u64>], a: Amount) -> str {
+    let out: str = pad(label, 9, false)
+    for i in 0..cells.len() {
+        if i > 0 { out.push(" ") }
+        out.push(pad(match cells[i] { .Some(n) => a.show(n), .None => "-" }, 11, true))
+    }
+    out
+}
+
+pub fn render_mem(m: Memory, c: MemCli) -> str {
+    let a: Amount = amount_of(c)
+    if c.line {
+        let out: str = ""
+        for cell in [("SwapUse", m.swap_used()), (" CachUse", m.buff_cache()), ("  MemUse", m.used), (" MemFree", m.free)] { out.push("${cell.0} ${pad(a.show(cell.1), 11, true)}") }
+        out.push("\n")
+        return out
+    }
+    let out: str = if c.wide { "               total        used        free      shared     buffers       cache   available\n" }
+        else { "               total        used        free      shared  buff/cache   available\n" }
+    let over: bool = match (c.warn, percent_up(m.used, m.total)) { (.Some(limit), .Some(now)) => now > limit, _ => false }
+    let cells: Vec<Option<u64>> = [.Some(m.total), .Some(m.used), .Some(m.free), m.shared]
+    if c.wide { cells.push(m.buffers); cells.push(.Some(m.cache)) } else { cells.push(.Some(m.buff_cache())) }
+    cells.push(.Some(m.available))
+    out.push(mem_line("Mem:", cells, a))
+    out.push(if over { "  ! over ${c.warn ?? 0}%\n" } else { "\n" })
+    if c.lohi {
+        let (low, low_free): (u64, u64) = (std.u64.saturating_sub(m.total, m.high_total), std.u64.saturating_sub(m.free, m.high_free))
+        out.push("${mem_line("Low:", [.Some(low), .Some(std.u64.saturating_sub(low, low_free)), .Some(low_free)], a)}\n")
+        out.push("${mem_line("High:", [.Some(m.high_total), .Some(std.u64.saturating_sub(m.high_total, m.high_free)), .Some(m.high_free)], a)}\n")
+    }
+    out.push("${mem_line("Swap:", [.Some(m.swap_total), .Some(m.swap_used()), .Some(m.swap_free)], a)}\n")
+    if c.total { out.push("${mem_line("Total:", [.Some(m.total + m.swap_total), .Some(m.used + m.swap_used()), .Some(m.free + m.swap_free)], a)}\n") }
+    if c.committed {
+        let left: Option<u64> = match (m.commit_limit, m.committed) { (.Some(l), .Some(u)) => .Some(std.u64.saturating_sub(l, u)), _ => .None }
+        out.push("${mem_line("Comm:", [m.commit_limit, m.committed, left], a)}\n")
+    }
+    out
+}
+
+pub fn mem_json(m: Memory, scope: str) -> str {
+    let out: str = "{\"scope\":${json_str(scope)},\"total_bytes\":${m.total},\"used_bytes\":${m.used},\"free_bytes\":${m.free}"
+    out.push(",\"shared_bytes\":${json_num(m.shared)},\"buffers_bytes\":${json_num(m.buffers)},\"cache_bytes\":${m.cache}")
+    out.push(",\"available_bytes\":${m.available},\"available_is_estimate\":${m.estimated}")
+    out.push(",\"swap_total_bytes\":${m.swap_total},\"swap_used_bytes\":${m.swap_used()},\"swap_free_bytes\":${m.swap_free}")
+    out.push(",\"commit_limit_bytes\":${json_num(m.commit_limit)},\"committed_bytes\":${json_num(m.committed)}}\n")
+    out
+}
+
+pub fn run_mem(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Probe } {
+    let c: MemCli = try { cli.parse_versioned<MemCli>("$name mem", "", args.to_vec())? } catch { u => return explain(u) }
+    let wait: f64 = c.seconds ?? 1.0
+    if !(wait > 0.0 && wait < 1.0e9) { std.sys.Stdio.eprintln("$name mem: --seconds needs a number above 0"); return 2 }
+    if c.count is .Some(0) { std.sys.Stdio.eprintln("$name mem: --count needs a number above 0"); return 2 }
+    let exceeded: bool = false
+    let told: bool = false
+    loop (done: u64 = 0) {
+        let .Some(host) = read_memory() else { std.sys.Stdio.eprintln("$name mem: cannot read memory figures"); break 1 }
+        let scope: str = "host"
+        let m: Memory = host.clone()
+        if c.container {
+            match read_limits(host).memory {
+                .Some(own) => { m = own; scope = "container" },
+                .None => if !told { told = true; std.sys.Stdio.eprintln("$name mem: no container memory limit found; showing the host") },
+            }
+        }
+        if c.warn is .Some(limit) { exceeded = exceeded || (percent_up(m.used, m.total) ?? 0) > limit }
+        // `free` puts a blank line between tables but not between one-line reports.
+        let gap: str = if done > 0 && !c.line && !c.json { "\n" } else { "" }
+        if send("$gap${if c.json { mem_json(m, scope) } else { render_mem(m, c) }}") is .Some(code) { break code }
+        let more: bool = match c.count { .Some(n) => done + 1 < n, .None => c.seconds is .Some(_) }
+        if !more { break if exceeded { 3 } else { 0 } }
+        std.time.sleep(std.time.nanos((wait * 1.0e9).to_u64()))
+        continue(done + 1)
+    }
+}

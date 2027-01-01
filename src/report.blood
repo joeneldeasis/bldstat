@@ -1,0 +1,235 @@
+/// What `bstat io`, `cpu` and `proc` share: intervals, number styles, headings and JSON, laid out
+/// like the sysstat tools.
+namespace bldstat
+
+// ── intervals ──
+
+/// How often to report. An `interval` of 0 means one report covering the time since the start.
+@derive(Copy, std.Eq, std.Show)
+pub struct Timing { pub interval: u64, pub count: Option<u64> }
+
+/// `[INTERVAL [COUNT]]` in whole seconds. `None` when it is anything else.
+pub fn timing_of(w: [str]) -> Option<Timing> {
+    if w.len() == 0 { return .Some(Timing { interval: 0, count: .None }) }
+    if w.len() > 2 { return .None }
+    let interval: u64 = num(w[0])?
+    if interval > 1_000_000_000 { return .None }
+    if w.len() == 1 { return .Some(Timing { interval, count: .None }) }
+    let count: u64 = num(w[1])?
+    if count == 0 || interval == 0 { .None } else { .Some(Timing { interval, count: .Some(count) }) }
+}
+
+pub const TIMING_HELP: str = "expected [INTERVAL [COUNT]], in whole seconds above 0"
+
+/// Waits out the intervals, keeping to the original beat however long a report takes.
+@derive(Copy)
+pub struct Pace { pub step: u64, pub next: u64, pub left: Option<u64> }
+
+pub fn Pace.begin(t: Timing, reports: Option<u64>) -> Pace needs { std.sys.Clock } {
+    let step: u64 = t.interval * 1_000_000_000
+    Pace { step, next: std.sys.Clock.now() + step, left: reports }
+}
+
+/// `false` when the last report has been made or Ctrl-C was pressed.
+pub fn Pace.wait(mut p: Pace) -> bool needs { std.sys.Clock, Probe } {
+    if p.step == 0 || p.left == .Some(0) { return false }
+    if p.left is .Some(n) { p.left = .Some(n - 1) }
+    let now: u64 = std.sys.Clock.now()
+    if p.next > now { if Probe.pause(p.next - now) { return false } } else { p.next = now }
+    p.next += p.step
+    true
+}
+
+/// This machine at this moment.
+pub fn host_now() -> Host needs { std.sys.Clock, Probe } {
+    Probe.host(std.sys.Clock.wall().ns / 1_000_000_000) ?? Host { system: "-", node: "-", release: "-", machine: "-", date: "-", clock: "-", uptime_ns: 0 }
+}
+
+pub fn seconds(ns: u64) -> f64 { ns.to_f64() / 1.0e9 }
+
+// ── numbers ──
+
+@derive(Copy)
+pub struct Style {
+    pub dec: u64 = 2,
+    pub human: bool = false,
+    /// Human speeds below 1k are given in bytes, as pidstat does.
+    pub bytes: bool = false,
+}
+
+/// One figure. `None` is one this system does not give, and shows as `-`.
+pub enum Cell {
+    Num { v: Option<f64> },
+    Percent { v: Option<f64> },
+    /// A size in kibibytes, or whatever larger unit was asked for, with decimals.
+    Size { v: Option<f64> },
+    /// The same without decimals.
+    Whole { v: Option<f64> },
+    Count { v: Option<u64> },
+    Word { s: str },
+}
+
+/// A figure with its heading, and the name it has in JSON.
+pub struct Item { pub head: str, pub width: u64, pub cell: Cell }
+
+pub fn item(head: str, width: u64, move cell: Cell) -> Item { Item { head: head.clone(), width, cell } }
+
+priv fn fixed(v: f64, dec: u64) -> str { std.text.fmt_f64_fixed_ties_even(v, dec) }
+
+/// A size given in units of 1024 bytes, as `1.5M`.
+pub fn human_kb(v: f64, dec: u64) -> str {
+    let left: f64 = v
+    for unit in ["k", "M", "G", "T"] {
+        if left < 1024.0 { return "${fixed(left, dec)}$unit" }
+        left = left / 1024.0
+    }
+    "${fixed(left, dec)}P"
+}
+
+pub fn Cell.show(c: Cell, st: Style) -> str {
+    let fine: u64 = std.num.min<u64>(st.dec, 1)
+    match c {
+        .Num { v: .Some(x) } => fixed(x, st.dec),
+        .Percent { v: .Some(x) } => if st.human { "${fixed(x, fine)}%" } else { fixed(x, st.dec) },
+        .Size { v: .Some(x) } => if st.human && st.bytes && x < 1.0 { "${fixed(x * 1024.0, fine)}B" } else if st.human { human_kb(x, fine) } else { fixed(x, st.dec) },
+        .Whole { v: .Some(x) } => if st.human { human_kb(x, fine) } else { "${x.to_u64()}" },
+        .Count { v: .Some(n) } => "$n",
+        .Word { s } => s.clone(),
+        _ => "-",
+    }
+}
+
+pub fn Cell.json(c: Cell, dec: u64) -> str {
+    match c {
+        .Word { s } => if s == "-" { "null" } else { json_str(s) },
+        .Num { v: .None } | .Percent { v: .None } | .Size { v: .None } | .Whole { v: .None } | .Count { v: .None } => "null",
+        _ => c.show(Style { dec }),
+    }
+}
+
+/// `b - a`. A counter that went backwards was reset, so nothing is known.
+pub fn grown(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    let (was, is_now): (u64, u64) = (a?, b?)
+    if is_now < was { .None } else { .Some(is_now - was) }
+}
+
+pub fn per(n: Option<u64>, secs: f64) -> Option<f64> { let v: u64 = n?; if secs > 0.0 { .Some(v.to_f64() / secs) } else { .None } }
+
+/// `part / whole`, and 0 when there was no `whole` to divide by.
+pub fn ratio(part: Option<u64>, whole: Option<u64>) -> Option<f64> {
+    let (p, w): (u64, u64) = (part?, whole?)
+    .Some(if w == 0 { 0.0 } else { p.to_f64() / w.to_f64() })
+}
+
+pub fn scaled(v: Option<f64>, by: f64) -> Option<f64> { .Some(v? * by) }
+
+/// The sum of the figures that are known. `None` when none is.
+pub fn sum_known(parts: [Option<u64>]) -> Option<u64> {
+    let out: Option<u64> = .None
+    for p in parts { if p is .Some(n) { out = .Some(std.u64.saturating_add(out ?? 0, n)) } }
+    out
+}
+
+// ── layout ──
+
+pub fn heads(items: [Item]) -> str {
+    let out: str = ""
+    for it in items { out.push(pad(it.head, it.width, true)) }
+    out
+}
+
+/// The figures in their columns. One too wide for its column still keeps a blank before it.
+pub fn cells(items: [Item], st: Style) -> str {
+    let out: str = ""
+    for it in items {
+        let s: str = it.cell.show(st)
+        if s.str_width() >= it.width { out.push(" ") }
+        out.push(pad(s, it.width, true))
+    }
+    out
+}
+
+/// The name of a figure in JSON: its heading without the percent sign.
+pub fn json_key(head: str) -> str { if head.starts_with("%") { head[1..].clone() } else { head.clone() } }
+
+pub fn json_items(items: [Item], dec: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for it in items { out.push("${json_str(json_key(it.head))}: ${it.cell.json(dec)}") }
+    out
+}
+
+pub fn joined(parts: [str], between: str) -> str {
+    let out: str = ""
+    for i in 0..parts.len() { if i > 0 { out.push(between) }; out.push(parts[i]) }
+    out
+}
+
+pub fn banner(h: Host, cpus: u64) -> str {
+    "${h.system} ${h.release} (${terminal.sanitize_visible(h.node)}) \t${h.date} \t_${h.machine}_\t($cpus CPU)\n"
+}
+
+/// The start of a JSON report, up to its list of readings.
+pub fn json_open(h: Host, cpus: u64) -> str {
+    let out: str = "{\"sysstat\": {\n\t\"hosts\": [\n\t\t{\n"
+    for pair in [("nodename", h.node.clone()), ("sysname", h.system.clone()), ("release", h.release.clone()), ("machine", h.machine.clone())] {
+        out.push("\t\t\t\"${pair.0}\": ${json_str(pair.1)},\n")
+    }
+    out.push("\t\t\t\"number-of-cpus\": $cpus,\n\t\t\t\"date\": ${json_str(h.date)},\n\t\t\t\"statistics\": [\n")
+    out
+}
+
+pub const JSON_CLOSE: str = "\n\t\t\t]\n\t\t}\n\t]\n}}\n"
+
+/// One reading: its named parts, after a comma unless it is the first.
+pub fn json_reading(parts: [str], first: bool) -> str {
+    "${if first { "" } else { ",\n" }}\t\t\t\t{\n\t\t\t\t\t${joined(parts, ",\n\t\t\t\t\t")}\n\t\t\t\t}"
+}
+
+pub fn json_rows(key: str, rows: [str]) -> str {
+    if rows.len() == 0 { return "\"$key\": []" }
+    "\"$key\": [\n\t\t\t\t\t\t${joined(rows, ",\n\t\t\t\t\t\t")}\n\t\t\t\t\t]"
+}
+
+// ── options ──
+
+/// Whether `-o`'s value asks for JSON, the only format there is.
+pub fn is_json(format: Option<str>) -> Option<bool> {
+    match format { .None => .Some(false), .Some(f) => if f == "JSON" || f == "json" { .Some(true) } else { .None } }
+}
+
+/// Rewrites a short option whose value may be left out, as `--long=VALUE`. The next word is the
+/// value unless it is an option or a number, which would be the interval. `flags` are the letters
+/// that may come before it in one cluster, as in `-dp`.
+pub fn join_optional(args: [str], letter: u8, flags: str, long: str, missing: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i += 1
+        let n: u64 = a.len()
+        let ours: bool = n >= 2 && a.byte(0) == '-' && a.byte(n - 1) == letter && (for k in 1..n - 1 { if !flags.contains(a[k..k + 1]) { break false } } else { true })
+        if !ours { out.push(a); continue }
+        if n > 2 { out.push(a[0..n - 1].clone()) }
+        let follows: bool = i < args.len() && args[i].len() > 0 && args[i].byte(0) != '-' && !(args[i].byte(0) >= '0' && args[i].byte(0) <= '9')
+        if follows { out.push("--$long=${args[i]}"); i += 1 } else { out.push("--$long=$missing") }
+    }
+    out
+}
+
+/// Numbers and ranges such as `0,2-4`, in order and without repeats, and whether `all` was there.
+pub fn number_list(text: str) -> Option<(Vec<u64>, bool)> {
+    let out: Vec<u64> = []
+    let all: bool = false
+    for part in text.split(",") {
+        if part == "all" { all = true; continue }
+        let ends: Vec<str> = []
+        for e in part.split("-") { ends.push(e.clone()) }
+        if ends.len() > 2 { return .None }
+        let low: u64 = num(ends[0])?
+        let high: u64 = if ends.len() == 2 { num(ends[1])? } else { low }
+        if high < low || high > 65535 { return .None }
+        for n in low..high + 1 { if !out.contains(n) { out.push(n) } }
+    }
+    out.sort()
+    .Some((out, all))
+}

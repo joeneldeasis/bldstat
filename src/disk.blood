@@ -1,0 +1,350 @@
+/// `bstat disk`: filesystem space, with the options and figures of `df`.
+namespace bldstat
+
+@derive(cli.Command)
+pub enum DiskUnit {
+    /// Sizes like 1.5G, in powers of 1024
+    @cli.Command(flag: true, short: "h", long: "human-readable") Human,
+    /// Sizes like 1.5G, in powers of 1000
+    @cli.Command(flag: true, short: "H", long: "si") Si,
+    /// Count in 1024-byte blocks (the default)
+    @cli.Command(flag: true, short: "k") Kib,
+    /// Count in blocks of SIZE, such as 1M, MB or 4096
+    @cli.Command(flag: true, short: "B", long: "block-size", value_name: "SIZE") Block { size: str },
+}
+
+/// Show disk space used and free, like df.
+@derive(cli.Command)
+pub struct DiskCli {
+    /// Include filesystems with no space of their own, and repeats
+    @cli.Command(short: "a") pub all: bool,
+    pub unit: Option<DiskUnit>,
+    /// Show inodes instead of space
+    @cli.Command(short: "i") pub inodes: bool,
+    /// Only local filesystems
+    @cli.Command(short: "l") pub local: bool,
+    /// One line per filesystem, with POSIX headings
+    @cli.Command(short: "P") pub portability: bool,
+    /// Only filesystems of this type; may be repeated
+    @cli.Command(short: "t", long: "type", value_name: "TYPE") pub types: Vec<str>,
+    /// Show each filesystem's type
+    @cli.Command(short: "T") pub print_type: bool,
+    /// Leave out filesystems of this type; may be repeated
+    @cli.Command(short: "x", long: "exclude-type", value_name: "TYPE") pub exclude: Vec<str>,
+    /// Add a line with the totals
+    pub total: bool,
+    /// Choose columns: source, fstype, itotal, iused, iavail, ipcent, size, used, avail, pcent, file, target
+    @cli.Command(value_name: "FIELDS", default_missing: "all") pub output: Option<str>,
+    /// Exit with status 3 when any filesystem is more than PCT percent full
+    @cli.Command(value_name: "PCT") pub warn: Option<u64>,
+    /// Print JSON, with sizes in bytes
+    pub json: bool,
+    /// Files whose filesystems to show
+    @cli.Command(positional: true, value_name: "FILE", complete: "files") pub files: Vec<str>,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Field { Source, Fstype, Itotal, Iused, Iavail, Ipcent, Size, Used, Avail, Pcent, File, Target }
+
+priv const FIELDS: [(str, Field); 12] = [
+    ("source", .Source), ("fstype", .Fstype), ("itotal", .Itotal), ("iused", .Iused), ("iavail", .Iavail), ("ipcent", .Ipcent),
+    ("size", .Size), ("used", .Used), ("avail", .Avail), ("pcent", .Pcent), ("file", .File), ("target", .Target),
+]
+
+/// One line of the listing, in bytes. `None` is a figure the filesystem does not give.
+pub struct DiskRow {
+    pub source: str,
+    pub fstype: str,
+    pub target: str,
+    pub file: str = "-",
+    pub size: Option<u64> = .None,
+    pub used: Option<u64> = .None,
+    pub avail: Option<u64> = .None,
+    pub inodes: Option<u64> = .None,
+    pub inodes_free: Option<u64> = .None,
+}
+
+pub fn DiskRow.percent(r: DiskRow) -> Option<u64> {
+    let used: u64 = r.used?
+    percent_up(used, std.u64.saturating_add(used, r.avail?))
+}
+
+pub fn DiskRow.inodes_used(r: DiskRow) -> Option<u64> { .Some(std.u64.saturating_sub(r.inodes?, r.inodes_free?)) }
+
+pub fn DiskRow.inode_percent(r: DiskRow) -> Option<u64> { percent_up(r.inodes_used()?, r.inodes?) }
+
+pub fn disk_row(m: Mount, file: str, usage: Option<FsUsage>) -> DiskRow {
+    let row: DiskRow = DiskRow { source: m.source.clone(), fstype: m.fstype.clone(), target: m.target.clone(), file: file.clone() }
+    if usage is .Some(u) {
+        row.size = .Some(std.u64.saturating_mul(u.blocks, u.unit))
+        row.used = .Some(std.u64.saturating_mul(std.u64.saturating_sub(u.blocks, u.free), u.unit))
+        row.avail = .Some(std.u64.saturating_mul(u.avail, u.unit))
+        row.inodes = .Some(u.files)
+        row.inodes_free = .Some(u.files_free)
+    }
+    row
+}
+
+/// How sizes are written.
+@derive(std.Eq, std.Show)
+pub enum SizeStyle {
+    Human { base: u64 },
+    /// Blocks of `size` bytes, each count followed by `suffix`.
+    Blocks { size: u64, suffix: str },
+}
+
+/// Reads `-B`'s argument: a number, a unit (`M`, `MiB`, `MB`), both, `human-readable` or `si`.
+pub fn block_size(text: str) -> Option<SizeStyle> {
+    if text == "human-readable" { return .Some(.Human { base: 1024 }) }
+    if text == "si" { return .Some(.Human { base: 1000 }) }
+    let digits: u64 = loop (i: u64 = 0) {
+        if i >= text.len() || text.byte(i) < '0' || text.byte(i) > '9' { break i }
+        continue(i + 1)
+    }
+    let count: u64 = if digits == 0 { 1 } else { num(text[0..digits])? }
+    let unit: str = text[digits..].clone()
+    if unit.len() == 0 { return if digits == 0 || count == 0 { .None } else { .Some(.Blocks { size: count, suffix: "" }) } }
+    let power: u64 = match unit.byte(0) { 'K' | 'k' => 1, 'M' | 'm' => 2, 'G' | 'g' => 3, 'T' | 't' => 4, 'P' => 5, 'E' => 6, _ => return .None }
+    let base: u64 = match unit[1..].clone() { "" | "iB" => 1024, "B" => 1000, _ => return .None }
+    let size: u64 = count
+    for _ in 0..power {
+        if size > std.u64.MAX / base { return .None }
+        size = size * base
+    }
+    if size == 0 { return .None }
+    .Some(.Blocks { size, suffix: if digits == 0 { unit } else { "" } })
+}
+
+/// `n` in at most four characters, always rounded up so space is never overstated.
+pub fn human_up(n: u64, base: u64) -> str {
+    if n < base { return "$n" }
+    let letters: str = if base == 1000 { "kMGTPE" } else { "KMGTPE" }
+    let unit: u64 = base
+    let i: u64 = 0
+    while i + 1 < letters.len() && n / unit >= base { unit = unit * base; i += 1 }
+    let whole: u64 = n / unit
+    if whole < 10 {
+        let tenths: u64 = whole * 10 + div_up((n % unit) / 8 * 10 + (n % unit) % 8 * 10 / 8, unit / 8)
+        if tenths < 100 { return "${tenths / 10}.${tenths % 10}${letters[i..i + 1]}" }
+        return "10${letters[i..i + 1]}"
+    }
+    let up: u64 = div_up(n, unit)
+    if up == base && i + 1 < letters.len() { return "1.0${letters[i + 1..i + 2]}" }
+    "$up${letters[i..i + 1]}"
+}
+
+pub fn SizeStyle.show(s: SizeStyle, bytes: u64) -> str {
+    match s { .Human { base } => human_up(bytes, base), .Blocks { size, suffix } => "${div_up(bytes, size)}$suffix" }
+}
+
+/// The heading over the size column, such as `1K-blocks`.
+priv fn size_heading(s: SizeStyle, posix: bool) -> str {
+    let size: u64 = match s { .Human { .. } => return "Size", .Blocks { size, .. } => size }
+    if posix { return "$size-blocks" }
+    let (k, kilos): (u64, u64) = (size, 0)
+    while k % 1024 == 0 { k = k / 1024; kilos += 1 }
+    let (t, thousands): (u64, u64) = (size, 0)
+    while t % 1000 == 0 { t = t / 1000; thousands += 1 }
+    if thousands > kilos || (kilos == 0 && thousands == 0) {
+        return if size < 1000 { "${size}B-blocks" } else { "${human_up(size, 1000)}B-blocks".replace(".0", "") }
+    }
+    if kilos == 0 { "${size}B-blocks" } else { "${human_up(size, 1024)}-blocks".replace(".0", "") }
+}
+
+pub struct DiskView { pub fields: Vec<Field>, pub sizes: SizeStyle, pub posix: bool = false, pub custom: bool = false }
+
+priv fn heading(f: Field, v: DiskView) -> str {
+    let human: bool = v.sizes is .Human { .. }
+    match f {
+        .Source => "Filesystem", .Fstype => "Type", .Itotal => "Inodes", .Iused => "IUsed", .Iavail => "IFree", .Ipcent => "IUse%",
+        .Size => size_heading(v.sizes, v.posix), .Used => "Used", .Avail => if human || v.custom { "Avail" } else { "Available" },
+        .Pcent => if v.posix && !human { "Capacity" } else { "Use%" }, .File => "File", .Target => "Mounted on",
+    }
+}
+
+priv fn cell(f: Field, r: DiskRow, v: DiskView) -> str {
+    let size: Option<u64> = match f { .Size => r.size, .Used => r.used, .Avail => r.avail, _ => .None }
+    let count: Option<u64> = match f { .Itotal => r.inodes, .Iused => r.inodes_used(), .Iavail => r.inodes_free, _ => .None }
+    let part: Option<u64> = match f { .Pcent => r.percent(), .Ipcent => r.inode_percent(), _ => .None }
+    match f {
+        .Source => terminal.sanitize_visible(r.source), .Fstype => terminal.sanitize_visible(r.fstype),
+        .Target => terminal.sanitize_visible(r.target), .File => terminal.sanitize_visible(r.file),
+        .Size | .Used | .Avail => match size { .Some(n) => v.sizes.show(n), .None => "-" },
+        .Itotal | .Iused | .Iavail => match count {
+            .Some(n) => match v.sizes { .Human { base } => human_up(n, base), .Blocks { .. } => "$n" },
+            .None => "-",
+        },
+        .Pcent | .Ipcent => match part { .Some(n) => "$n%", .None => "-" },
+    }
+}
+
+priv fn narrowest(f: Field) -> u64 {
+    match f { .Source => 14, .Fstype | .Pcent | .Ipcent | .File => 4, .Target => 0, _ => 5 }
+}
+
+priv fn left_aligned(f: Field) -> bool { f is .Source | .Fstype | .File | .Target }
+
+/// The table. Rows whose index is in `marked` end with a note.
+pub fn render_disk(rows: [DiskRow], v: DiskView, marked: [bool], note: str) -> str {
+    let grid: Vec<Vec<str>> = []
+    for r in rows { let line: Vec<str> = []; for f in v.fields { line.push(cell(f, r, v)) }; grid.push(line) }
+    let widths: Vec<u64> = []
+    for c in 0..v.fields.len() {
+        let w: u64 = std.num.max<u64>(narrowest(v.fields[c]), heading(v.fields[c], v).len())
+        for line in grid { w = std.num.max<u64>(w, line[c].str_width()) }
+        widths.push(w)
+    }
+    let out: str = ""
+    for n in 0..grid.len() + 1 {
+        for c in 0..v.fields.len() {
+            let text: str = if n == 0 { heading(v.fields[c], v) } else { grid[n - 1][c].clone() }
+            if c > 0 { out.push(" ") }
+            let last: bool = c + 1 == v.fields.len()
+            out.push(if last && left_aligned(v.fields[c]) { text } else { pad(text, widths[c], !left_aligned(v.fields[c])) })
+        }
+        if n > 0 && n - 1 < marked.len() && marked[n - 1] { out.push("  $note") }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn disk_json(rows: [DiskRow]) -> str {
+    let out: str = "["
+    for i in 0..rows.len() {
+        let r: DiskRow = rows[i]
+        out.push(if i == 0 { "\n  {" } else { ",\n  {" })
+        out.push("\"source\":${json_str(r.source)},\"type\":${json_str(r.fstype)},\"target\":${json_str(r.target)}")
+        out.push(",\"size_bytes\":${json_num(r.size)},\"used_bytes\":${json_num(r.used)},\"available_bytes\":${json_num(r.avail)},\"used_percent\":${json_num(r.percent())}")
+        out.push(",\"inodes\":${json_num(r.inodes)},\"inodes_used\":${json_num(r.inodes_used())},\"inodes_free\":${json_num(r.inodes_free)},\"inodes_used_percent\":${json_num(r.inode_percent())}}")
+    }
+    out.push(if rows.len() == 0 { "]\n" } else { "\n]\n" })
+    out
+}
+
+priv fn add(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) { (.Some(x), .Some(y)) => .Some(std.u64.saturating_add(x, y)), (.Some(x), .None) => .Some(x), (.None, y) => y }
+}
+
+pub fn total_row(rows: [DiskRow], has_source: bool) -> DiskRow {
+    let t: DiskRow = DiskRow { source: "total", fstype: "-", target: if has_source { "-" } else { "total" } }
+    for r in rows {
+        t.size = add(t.size, r.size); t.used = add(t.used, r.used); t.avail = add(t.avail, r.avail)
+        t.inodes = add(t.inodes, r.inodes); t.inodes_free = add(t.inodes_free, r.inodes_free)
+    }
+    t
+}
+
+/// The columns `--output` names.
+pub fn fields_of(list: str) -> Result<Vec<Field>, str> {
+    let out: Vec<Field> = []
+    if list == "all" { for pair in FIELDS { out.push(pair.1) }; return .Ok(out) }
+    for name in list.split(",") {
+        let found: Option<Field> = for pair in FIELDS { if pair.0 == name { break .Some(pair.1) } } else { .None }
+        let .Some(f) = found else { return .Err("--output: unknown field '${terminal.sanitize_visible(name)}'") }
+        if out.contains(f) { return .Err("--output: field '$name' is given twice") }
+        out.push(f)
+    }
+    .Ok(out)
+}
+
+/// Settles the columns and sizes, or says which options clash.
+pub fn disk_view(c: DiskCli) -> Result<DiskView, str> {
+    let sizes: SizeStyle = match c.unit {
+        .Some(.Human) => .Human { base: 1024 }, .Some(.Si) => .Human { base: 1000 },
+        .Some(.Block { size }) => match block_size(size) { .Some(s) => s, .None => return .Err("invalid block size '${terminal.sanitize_visible(size)}'") },
+        _ => .Blocks { size: 1024, suffix: "" },
+    }
+    for t in c.types { if c.exclude.contains(t) { return .Err("type '${terminal.sanitize_visible(t)}' is both selected and excluded") } }
+    if c.output is .Some(list) {
+        if c.inodes || c.portability || c.print_type { return .Err("--output cannot be combined with -i, -P or -T") }
+        return match fields_of(list) { .Ok(fields) => .Ok(DiskView { fields, sizes, custom: true }), .Err(e) => .Err(e.clone()) }
+    }
+    let fields: Vec<Field> = [.Source]
+    if c.print_type { fields.push(.Fstype) }
+    let rest: [Field; 4] = if c.inodes { [.Itotal, .Iused, .Iavail, .Ipcent] } else { [.Size, .Used, .Avail, .Pcent] }
+    for f in rest { fields.push(f) }
+    fields.push(.Target)
+    .Ok(DiskView { fields, sizes, posix: c.portability })
+}
+
+priv fn wanted(c: DiskCli, m: Mount) -> bool {
+    (c.types.len() == 0 || c.types.contains(m.fstype)) && !c.exclude.contains(m.fstype) && !(c.local && m.remote)
+}
+
+/// The rows a command line selects, and whether anything went wrong on the way.
+pub fn disk_rows(name: str, c: DiskCli) -> (Vec<DiskRow>, bool) needs { std.sys.Fs, std.sys.Stdio, Probe } {
+    let rows: Vec<DiskRow> = []
+    let bad: bool = false
+    let .Some(mounts) = read_mounts() else { std.sys.Stdio.eprintln("$name: cannot read the list of mounted filesystems"); return (rows, true) }
+    if c.files.len() > 0 {
+        for i in 0..mounts.len() { if !mounts[i].remote { refine_device(mut mounts[i]) } }
+        for file in c.files {
+            let shown: str = terminal.sanitize_visible(file)
+            let path: str = try { let p: str = std.sys.Fs.resolve(file)?; let _ = std.sys.Fs.stat(p)?; p } catch {
+                std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$name: '$shown': ${reason(kind)}"); bad = true; continue },
+            }
+            let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+            let dev: u64 = match st { .Some(s) => s.dev & 0xffff_ffff, .None => 0 }
+            let .Some(i) = mount_of(mounts, path, dev, Probe.mount_point(path)) else { std.sys.Stdio.eprintln("$name: '$shown': no mounted filesystem found"); bad = true; continue }
+            if !wanted(c, mounts[i]) { continue }
+            match usage_of(mounts[i].target) {
+                .Ok(u) => rows.push(disk_row(mounts[i], file, .Some(u))),
+                .Err(e) => { std.sys.Stdio.eprintln("$name: '$shown': ${e.message()}"); bad = true },
+            }
+        }
+        return (rows, bad)
+    }
+    let chosen: Vec<Mount> = []
+    for m in mounts { if wanted(c, m) && (c.all || !is_dummy(m.fstype)) { let k: Mount = m.clone(); refine_device(mut k); chosen.push(k) } }
+    let order: Vec<u64> = []
+    if c.all { for i in 0..chosen.len() { order.push(i) } } else { order = distinct(chosen, c.total) }
+    for i in order {
+        let m: Mount = chosen[i]
+        // A mount hidden under a newer one cannot be measured: its path leads to the other.
+        let hidden: bool = for j in i + 1..chosen.len() { if chosen[j].target == m.target { break true } } else { false }
+        if hidden { rows.push(disk_row(m, "-", .None)); continue }
+        match usage_of(m.target) {
+            .Ok(u) => if c.all || u.blocks > 0 { rows.push(disk_row(m, "-", .Some(u))) },
+            .Err(e) => {
+                // Mounts this user cannot reach belong to someone else; listing them all is noise.
+                if e.code == std.os.EACCES || e.code == std.os.ENOENT { if c.all { rows.push(disk_row(m, "-", .None)) } }
+                else { std.sys.Stdio.eprintln("$name: ${terminal.sanitize_visible(m.target)}: ${e.message()}"); bad = true }
+            },
+        }
+    }
+    (rows, bad)
+}
+
+priv fn usage_of(path: str) -> Result<FsUsage, std.os.Errno> needs { Probe } { try Probe.fs_usage(path) }
+
+pub fn reason(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory", .Denied => "Permission denied", .NotDir => "Not a directory",
+        other => std.text.show(other),
+    }
+}
+
+pub fn run_disk(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Probe } {
+    let c: DiskCli = try { cli.parse_versioned<DiskCli>("$name disk", "", args.to_vec())? } catch { u => return explain(u) }
+    let view: DiskView = match disk_view(c) {
+        .Ok(v) => v,
+        .Err(why) => { std.sys.Stdio.eprintln("$name disk: $why"); return 2 },
+    }
+    let (rows, bad) = disk_rows("$name disk", c)
+    if rows.len() == 0 {
+        if !bad { std.sys.Stdio.eprintln("$name disk: no file systems processed") }
+        if c.json { let _ = emit("[]\n") }
+        return 1
+    }
+    let over: Vec<bool> = []
+    let exceeded: bool = false
+    for r in rows {
+        let now: u64 = (if c.inodes { r.inode_percent() } else { r.percent() }) ?? 0
+        let high: bool = match c.warn { .Some(limit) => now > limit, .None => false }
+        exceeded = exceeded || high
+        over.push(high)
+    }
+    if c.total { rows.push(total_row(rows, view.fields.contains(.Source))) }
+    let text: str = if c.json { disk_json(rows) } else { render_disk(rows, view, over, "! over ${c.warn ?? 0}%") }
+    if emit(text) != 0 || bad { 1 } else if exceeded { 3 } else { 0 }
+}

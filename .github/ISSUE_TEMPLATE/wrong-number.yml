@@ -1,0 +1,34 @@
+name: A number looks wrong
+description: bstat disagrees with another tool
+labels: [wrong number]
+body:
+  - type: markdown
+    attributes:
+      value: Please remove user names, host names, addresses and private paths before posting.
+  - type: textarea
+    id: ours
+    attributes:
+      label: Output of bstat
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: theirs
+    attributes:
+      label: Output of the other tool at the same moment, with its command and version
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: bstat --version, system, version and processor
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where is it running?
+      options: [Directly on the machine, In a container, In a virtual machine]
+    validations:
+      required: true

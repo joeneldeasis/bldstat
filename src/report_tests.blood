@@ -1,0 +1,43 @@
+namespace bldstat
+
+test "intervals and counts" {
+    assert timing_of([]) == .Some(Timing { interval: 0, count: .None })
+    assert timing_of(["2"]) == .Some(Timing { interval: 2, count: .None })
+    assert timing_of(["2", "5"]) == .Some(Timing { interval: 2, count: .Some(5) })
+    for bad in [["1", "0"], ["0", "3"], ["x", "1"], ["1", "y"], ["-1", "1"]] { assert timing_of(bad) is .None }
+    assert timing_of(["1", "2", "3"]) is .None && timing_of(["99999999999"]) is .None
+}
+
+test "figures, human sizes and what is not known" {
+    let plain_style = Style {}
+    let human = Style { human: true }
+    assert Cell.Num { v: .Some(1.005) }.show(plain_style) == "1.00" && Cell.Num { v: .None }.show(plain_style) == "-"
+    assert Cell.Percent { v: .Some(99.33) }.show(human) == "99.3%" && Cell.Num { v: .Some(2.5) }.show(Style { dec: 0 }) == "2"
+    assert human_kb(1048572.0, 1) == "1024.0M" && human_kb(0.0, 1) == "0.0k" && human_kb(1024.0, 1) == "1.0M"
+    assert Cell.Size { v: .Some(0.0) }.show(Style { human: true, bytes: true }) == "0.0B"
+    assert Cell.Whole { v: .Some(2068672.9) }.show(plain_style) == "2068672"
+    assert Cell.Num { v: .None }.json(2) == "null" && Cell.Word { s: "-" }.json(2) == "null" && Cell.Word { s: "FIFO" }.json(2) == "\"FIFO\""
+}
+
+test "growth, ratios and sums of what is known" {
+    assert grown(.Some(5), .Some(9)) == .Some(4) && grown(.Some(9), .Some(5)) is .None && grown(.None, .Some(5)) is .None
+    assert ratio(.Some(3), .Some(0)) == .Some(0.0) && ratio(.None, .Some(1)) is .None && per(.Some(3), 0.0) is .None
+    assert sum_known([.None, .Some(2), .Some(3)]) == .Some(5) && sum_known([.None]) is .None
+}
+
+test "options whose value may be left out" {
+    assert join_optional(["-p", "vda", "1"], 'p', "d", "disks", "") == ["--disks=vda", "1"]
+    assert join_optional(["-dp", "1", "5"], 'p', "d", "disks", "") == ["-d", "--disks=", "1", "5"]
+    assert join_optional(["-x", "-p"], 'p', "d", "disks", "all") == ["-x", "--disks=all"]
+    assert join_optional(["--help", "sp", "-Cp"], 'p', "d", "disks", "") == ["--help", "sp", "-Cp"]
+}
+
+test "number lists" {
+    assert number_list("3,0-1,1") == .Some(([0u64, 1, 3], false)) && number_list("all,2") == .Some(([2u64], true))
+    for bad in ["", "x", "3-1", "1-2-3", "0-99999999"] { assert number_list(bad) is .None }
+}
+
+test "the host's seven lines" {
+    assert parse_host("Linux\nbox\n6.1\nx86_64\n01/02/27\n10:20:30\n5000\n") is .Some(h) && h.uptime_ns == 5000
+    assert parse_host("Linux\nbox\n") is .None
+}

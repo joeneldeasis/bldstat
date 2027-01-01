@@ -1,0 +1,106 @@
+namespace bldstat
+
+test "processor time leaves guest time out and counts disk waits as idle" {
+    let c = parse_cpu("cpu  18429 0 6533 4211553 833 0 2466 0 0 0\ncpu0 100 10 50 800 40 5 5 10 60 7\ncpu1 0 0 0 100\nintr 5\n")
+    assert c.len() == 2
+    assert c[0].total == 1020 && c[0].busy == 180
+    assert c[1] == CpuTicks { busy: 0, total: 100 }
+    assert parse_cpu("").len() == 0
+}
+
+test "only whole disks are counted, in 512-byte sectors" {
+    let text = "   8  0 sda 10 0 100 5 20 0 200 9 0 77 88\n   8  1 sda1 10 0 100 5 20 0 200 9 0 77 88\n 253  0 dm-0 10 0 100 5 20 0 200 9 0 77 88\n   7  0 loop0 1 0 1 1 1 0 1 1 0 1 1\nbroken\n"
+    let d = parse_diskstats(text, ["sda", "dm-0", "loop0"])
+    assert d.len() == 1 && d[0].name == "sda"
+    assert d[0].read_bytes == 51200 && d[0].write_bytes == 102400 && d[0].busy_ms == .Some(77)
+}
+
+test "macOS disk lines give bytes each way" {
+    let d = parse_darwin_disks("disk0 10 4096 5 8192 2000000 1000000\nbroken 1 2\n")
+    assert d.len() == 1 && d[0].name == "disk0" && d[0].read_bytes == 4096 && d[0].write_bytes == 8192 && d[0].busy_ms is .None
+}
+
+test "interfaces parse with and without a space after the colon" {
+    let n = parse_net_dev("Inter-|   Receive  |  Transmit\n face |bytes    packets errs drop\n    lo:  10 1 0 0 0 0 0 0 10 1 0 0 0 0 0 0\n  eth0:1000       2    3    4    0     0          0         0       42       1    5    6    0     0       0          0\n")
+    assert n.len() == 2 && n[1].name == "eth0"
+    assert n[1].rx_bytes == 1000 && n[1].tx_bytes == 42 && n[1].errors == 8 && n[1].drops == 10
+    let mac = parse_darwin_net("en0 2519696384 10120526 1 2 2766674944 5097850 3 0 1\nlo0 5 1 0 0 5 1 0 0 0\n")
+    assert mac[0].physical && mac[0].errors == 4 && !mac[1].physical
+}
+
+test "the preferred default route wins" {
+    let r = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nwlan0\t00000000\t01\t0003\t0\t0\t600\t00000000\neth0\t00000000\t01\t0003\t0\t0\t100\t00000000\neth0\t00D7A8C0\t0\t1\t0\t0\t0\t00FFFFFF\n"
+    assert parse_route(r) == .Some("eth0")
+    assert parse_route("") is .None
+    assert parse_route6("00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe80 00000400 00000001 00000000 00000003 eth1\n") == .Some("eth1")
+}
+
+test "pressure is read from the some line" {
+    assert parse_pressure("some avg10=1.25 avg60=0.10 avg300=0.00 total=9\nfull avg10=9.00 avg60=0 avg300=0 total=1\n") == .Some(125)
+    assert parse_pressure("") is .None && parse_pressure("some avg10=x\n") is .None
+}
+
+priv fn reading(at: u64, busy: u64, total: u64, bytes: u64) -> SystemReading {
+    SystemReading {
+        taken_ns: at, cpus: [CpuTicks { busy, total }, CpuTicks { busy: 0, total }],
+        disks: [DiskCounters { name: "sda", read_bytes: bytes, write_bytes: 0, busy_ms: .Some(at / 2_000_000) }],
+        nets: [NetCounters { name: "eth0", rx_bytes: bytes, rx_packets: 0, tx_bytes: 7, tx_packets: 0, errors: 0, drops: 0, physical: true }],
+    }
+}
+
+test "rates divide by the time that really passed" {
+    let r = rates_between(reading(0, 100, 1000, 0), reading(2_000_000_000, 150, 1100, 4096))
+    assert r.cores[0] == .Some(500) && r.cores[1] == .Some(0) && r.cpu == .Some(250)
+    assert r.disks[0].read == .Some(2048) && r.disks[0].write == .Some(0) && r.disks[0].busy_tenths == .Some(500)
+    assert r.nets[0].rx == .Some(2048) && r.nets[0].tx == .Some(0)
+}
+
+test "a reset counter, a new device and no elapsed time are unknown, never huge" {
+    let back = rates_between(reading(0, 100, 1000, 9000), reading(1_000_000_000, 50, 1100, 10))
+    assert back.cores[0] is .None && back.disks[0].read is .None && back.nets[0].rx is .None
+    let fresh = rates_between(SystemReading {}, reading(5, 1, 2, 3))
+    assert fresh.cpu is .None && fresh.cores.len() == 2 && fresh.disks[0].read is .None && fresh.nets[0].rx is .None
+    let still = rates_between(reading(5, 1, 2, 3), reading(5, 1, 2, 3))
+    assert still.nets[0].rx is .None
+}
+
+test "without hardware interfaces, ordinary ones stand in" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe } {
+        plant("/proc/net/dev", "a\nb\n lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n eth0: 9 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\n veth1: 99 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\n")
+        let s = read_system()
+        assert !s.nets[0].physical && s.nets[1].physical && !s.nets[2].physical
+        let r = rates_between(s, s)
+        assert main_iface(r.nets, .None) == .Some(1)
+        assert main_iface(r.nets, .Some("lo")) == .Some(0)
+        assert main_iface(r.nets, .Some("gone")) == .Some(1)
+        plant("/sys/class/net/veth1/device", "")
+        let t = read_system()
+        assert !t.nets[1].physical && t.nets[2].physical
+    }
+}
+
+test "volumes keep quiet filesystems visible and put the root first" {
+    provide { std.sys.MemFs, FakeProbe } {
+        plant("/proc/self/mountinfo", MOUNTINFO)
+        let v = read_volumes()
+        let net: Option<u64> = for i in 0..v.len() { if v[i].target == "/net" { break .Some(i) } } else { .None }
+        let .Some(i) = net else { assert false; return }
+        assert v[i].stale
+        let top = headline(v)
+        assert top[0].0 == "/" && top.len() == 2
+    }
+    let mac = ["/", "/System/Volumes/VM", "/System/Volumes/Data", "/Volumes/USB"]
+    let vols: Vec<Volume> = []
+    for t in mac { vols.push(Volume { source: "d", target: t.clone(), fstype: "apfs", row: DiskRow { source: "d", fstype: "apfs", target: t.clone(), size: .Some(9) }, stale: false, waiting: false }) }
+    let top = headline(vols)
+    assert top.len() == 2 && top[0] == ("/", 2u64) && top[1].0 == "/Volumes/USB"
+}
+
+test "numbers for narrow columns" {
+    assert speed_str(.None, false) == "-" && speed_str(.Some(2306867), false) == "2.2M/s" && speed_str(.Some(0), false) == "0B/s"
+    assert speed_str(.Some(125), true) == "1.0kb/s" && speed_str(.Some(2_250_000), true) == "18Mb/s" && speed_str(.Some(1), true) == "8b/s"
+    assert uptime_str(274_320) == "3d 04:12" && uptime_str(59) == "00:00:59"
+    assert cpu_time_str(62_450_000_000) == "1:02.45" && cpu_time_str(43_449_000_000_000) == "12h04:09"
+    assert bytes_str(6_291_455) == "6.0M" && bytes_str(10_485_759) == "10M"
+    assert hundredths_str(105) == "1.05" && hundredths_str(7) == "0.07"
+}

@@ -1,0 +1,56 @@
+/// `bldstat`, typed `bstat`. Exits 0 when fine, 1 when something could not be read, 2 on wrong
+/// usage, and 3 when a `--warn` limit is exceeded.
+namespace bldstat
+
+pub const VERSION: str = "0.2.0"
+
+pub fn help_text(name: str) -> str {
+    let out: str = "Usage: $name [COMMAND] [OPTIONS]\n\nDisk, memory, network and processes in one command.\n\n"
+    out.push("  ${pad(name, 14, false)} live screen; a snapshot when piped or with --once\n")
+    for c in [("disk", "disk space", "df"), ("mem", "memory and swap", "free"), ("io", "disk activity", "iostat"), ("cpu", "use per processor", "mpstat"), ("proc", "use per process", "pidstat"), ("net", "network traffic", "vnstat")] {
+        out.push("  ${pad("$name ${c.0}", 14, false)} ${pad(c.1, 18, false)} also answers to '${c.2}'\n")
+    }
+    out.push("\nOptions for the live screen and its snapshot:\n")
+    out.push("  --once               print one snapshot and exit\n  --json               print one snapshot as JSON\n  --interval SECONDS   time between refreshes\n")
+    out.push("  --top N              list only the N busiest processes in a snapshot\n  --config FILE        use this settings file\n")
+    out.push("\n  --help               show this help; '$name COMMAND --help' explains a command\n  --version            show the version\n")
+    out.push("\nExit status: 0 fine, 1 something could not be read, 2 wrong usage, 3 over a --warn limit.\n")
+    out
+}
+
+priv fn not_yet(name: str, what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$name: $what comes in a later release; '$name --help' lists what works now")
+    2
+}
+
+pub fn run(name: str, args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, Probe, procs.Procs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    match route_of(args) {
+        .Help => emit(help_text(name)),
+        .Version => emit("bldstat $VERSION\n"),
+        .Unknown { word } => {
+            std.sys.Stdio.eprintln("$name: unknown command '${terminal.sanitize_visible(word)}'; try '$name --help'")
+            2
+        },
+        .Live => run_live(name, args),
+        .Report => not_yet(name, "activity reporting"),
+        .Named { tool: .Disk } => run_disk(name, args[1..]),
+        .Named { tool: .Mem } => run_mem(name, args[1..]),
+        .Named { tool: .Net } => if args[0] == "cifsiostat" { not_yet(name, "'cifsiostat'") } else { run_net(name, args[1..]) },
+        .Named { tool: .Io } => run_io(name, args[1..]),
+        .Named { tool: .Cpu } => run_cpu(name, args[1..]),
+        .Named { tool: .Proc } => run_proc(name, args[1..]),
+        .Named { .. } => not_yet(name, "'${args[0]}'"),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, Native, SystemProbe, procs.DarwinProcSys, procs.SystemProcs } {
+        std.sys.Process.ignore_sigpipe()
+        let argv0: str = match std.os.argv0_bytes() {
+            .Some(b) => b.to_str() ?? "bldstat",
+            .None => "bldstat",
+        }
+        let args: Vec<str> = std.os.args()
+        run(program_name(argv0), args)
+    }
+}

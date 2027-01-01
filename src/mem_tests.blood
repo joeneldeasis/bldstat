@@ -1,0 +1,91 @@
+namespace bldstat
+
+priv const MEMINFO: str = "MemTotal:       16303428 kB\nMemFree:        1048576 kB\nMemAvailable:   10433003 kB\nBuffers:        102349 kB\nCached:         999 kB\nSwapCached:     0 kB\nShmem:          10239 kB\nSwapTotal:      2097148 kB\nSwapFree:       2097147 kB\nSReclaimable:   1023 kB\nCommitLimit:    9000000 kB\nCommitted_AS:   1234567 kB\n"
+priv const HEAD: str = "               total        used        free      shared  buff/cache   available\n"
+
+priv fn free(args: [str]) -> (u8, str, str) needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, FakeProbe } {
+        let code: u8 = run_mem("bstat", args)
+        (code, std.sys.Stdio.Capture.stdout_text() ?? "", std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+test "every layout matches free" {
+    provide { std.sys.MemFs } {
+        plant("/proc/meminfo", MEMINFO)
+        assert free([]).1 == "${HEAD}Mem:        16303428     5870425     1048576       10239      104371    10433003\nSwap:        2097148           1     2097147\n"
+        assert free(["-h"]).1 == "${HEAD}Mem:            15Gi       5.6Gi       1.0Gi         9Mi       101Mi       9.9Gi\nSwap:          2.0Gi       1.0Ki       2.0Gi\n"
+        assert free(["-h", "--si"]).1 == "${HEAD}Mem:             16G        6.0G        1.1G         10M        106M         10G\nSwap:           2.1G        1.0K        2.1G\n"
+        assert free(["-b"]).1 == "${HEAD}Mem:     16694710272  6011315200  1073741824    10484736   106875904 10683395072\nSwap:     2147479552        1024  2147478528\n"
+        assert free(["-m"]).1 == "${HEAD}Mem:           15921        5732        1024           9         101       10188\nSwap:           2047           0        2047\n"
+        assert free(["--mega"]).1 == "${HEAD}Mem:           16694        6011        1073          10         106       10683\nSwap:           2147           0        2147\n"
+        assert free(["-k", "--si"]).1 == "${HEAD}Mem:        16694710     6011315     1073741       10484      106875    10683395\nSwap:        2147479           1     2147478\n"
+        assert free(["-L"]).1 == "SwapUse           1 CachUse      104371  MemUse     5870425 MemFree     1048576\n"
+        assert free(["-hwtvl"]).1 == "               total        used        free      shared     buffers       cache   available\nMem:            15Gi       5.6Gi       1.0Gi         9Mi        99Mi       2.0Mi       9.9Gi\nLow:            15Gi        14Gi       1.0Gi\nHigh:             0B          0B          0B\nSwap:          2.0Gi       1.0Ki       2.0Gi\nTotal:          17Gi       5.6Gi       3.0Gi\nComm:          8.6Gi       1.2Gi       7.4Gi\n"
+    }
+}
+
+test "odd kernels: no MemAvailable, or more than the total" {
+    let .Some(old) = parse_meminfo("MemTotal: 100 kB\nMemFree: 40 kB\n") else { assert false; return }
+    assert old.available == 40 * 1024 && old.used == 60 * 1024
+    let .Some(lxc) = parse_meminfo("MemTotal: 100 kB\nMemFree: 40 kB\nMemAvailable: 900 kB\n") else { assert false; return }
+    assert lxc.available == 40 * 1024
+    assert parse_meminfo("nonsense") is .None && parse_meminfo("") is .None
+}
+
+test "macOS memory is estimated and says so" {
+    let .Some(m) = parse_darwin_memory("MemTotal: 8388608 kB\nMemFree: 55792 kB\nInactive: 2302640 kB\nSpeculative: 48384 kB\nFileBacked: 1811808 kB\nSwapTotal: 6291456 kB\nSwapFree: 1520064 kB\n") else { assert false; return }
+    assert m.estimated && m.available == (55792 + 2302640 + 48384) * 1024 && m.shared is .None
+    assert m.swap_used() == (6291456 - 1520064) * 1024
+    assert mem_json(m, "host").contains("\"shared_bytes\":null") && mem_json(m, "host").contains("\"available_is_estimate\":true")
+}
+
+test "a container's limit is found, from either cgroup version" {
+    provide { std.sys.MemFs } {
+        plant("/proc/meminfo", MEMINFO)
+        plant("/proc/self/cgroup", "0::/app/web\n")
+        plant("/sys/fs/cgroup/app/memory.max", "268435456\n")
+        plant("/sys/fs/cgroup/app/web/memory.max", "max\n")
+        plant("/sys/fs/cgroup/app/memory.current", "103301376\n")
+        plant("/sys/fs/cgroup/app/memory.stat", "anon 1\nfile 2961408\ninactive_file 2961408\n")
+        plant("/sys/fs/cgroup/app/memory.swap.max", "0\n")
+        plant("/sys/fs/cgroup/app/web/cpu.max", "150000 100000\n")
+        let (code, out, err) = free(["-b", "--container"])
+        assert code == 0 && err == ""
+        assert out.contains("Mem:       268435456   100339968   165134080")
+        assert out.contains("Swap:              0")
+        let .Some(host) = parse_meminfo(MEMINFO) else { assert false; return }
+        assert read_limits(host).cpu_hundredths == .Some(150)
+        assert free([]).1.contains("16303428")
+    }
+    provide { std.sys.MemFs } {
+        plant("/proc/meminfo", MEMINFO)
+        plant("/proc/self/cgroup", "5:cpu,cpuacct:/docker/x\n4:memory:/docker/x\n")
+        plant("/sys/fs/cgroup/memory/memory.limit_in_bytes", "1073741824\n")
+        plant("/sys/fs/cgroup/memory/memory.usage_in_bytes", "1048576\n")
+        plant("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "-1\n")
+        assert free(["--container", "--json"]).1.starts_with("{\"scope\":\"container\",\"total_bytes\":1073741824,\"used_bytes\":1048576")
+    }
+}
+
+test "without a limit --container shows the host and says so" {
+    provide { std.sys.MemFs } {
+        plant("/proc/meminfo", MEMINFO)
+        plant("/proc/self/cgroup", "0::/\n")
+        let (code, out, err) = free(["--container"])
+        assert code == 0 && out.contains("16303428") && err.contains("no container memory limit")
+    }
+}
+
+test "repeats, limits and mistakes" {
+    provide { std.sys.MemFs } {
+        plant("/proc/meminfo", MEMINFO)
+        assert free(["-s", "0.001", "-c", "2"]).1.split("Mem:").len() == 3
+        assert free(["-s", "0.001", "-c", "2"]).1.contains("\n\n")
+        assert free(["--warn", "37"]).0 == 0
+        assert free(["--warn", "36"]).0 == 3
+        for bad in [["-s", "0"], ["-c", "0"], ["-s", "x"], ["-b", "-k"], ["-s", "-1"]] { assert free(bad).0 == 2 }
+        assert free(["foo"]).0 == 2
+    }
+    provide { std.sys.MemFs } { assert free([]).0 == 1 }
+}

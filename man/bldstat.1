@@ -1,0 +1,393 @@
+.TH BLDSTAT 1 "2027-01-01" "bldstat 0.2.0" "User Commands"
+.SH NAME
+bldstat, bstat \- show disks, memory, network and processes
+.SH SYNOPSIS
+.B bstat
+.RI [ options ]
+.br
+.B bstat disk
+.RI [ options ]
+.RI [ file ...]
+.br
+.B bstat mem
+.RI [ options ]
+.br
+.B bstat io
+.RI [ options ]
+.RI [ disk ...]
+.RI [ interval " [" count ]]
+.br
+.B bstat cpu
+.RI [ options ]
+.RI [ interval " [" count ]]
+.br
+.B bstat proc
+.RI [ options ]
+.RI [ interval " [" count ]]
+.br
+.B bstat net
+.RI [ options ]
+.SH DESCRIPTION
+With no command,
+.B bstat
+opens a live screen of the whole machine.
+When its output is not a terminal it prints one snapshot instead.
+.B bldstat
+and
+.B bstat
+are the same program.
+.PP
+A number that cannot be read is shown as \-, or null in JSON.
+.SH LIVE SCREEN
+.TP
+.B \-\-once
+Print one snapshot and exit.
+.TP
+.B \-\-json
+Print one snapshot as JSON and exit.
+.TP
+.BI \-\-top " N"
+In a snapshot, list only the N busiest processes.
+.TP
+.BI \-\-interval " seconds"
+Time between refreshes, from 0.1 to 3600.
+.TP
+.BI \-\-config " file"
+Use this settings file.
+.TP
+.B \-\-help
+Show help.
+It works after every command.
+.TP
+.B \-\-version
+Show the version.
+.PP
+Press F1 for the keys.
+The main ones are Tab (next view), F3 (search), F4 (filter), F5 (tree), F6 (sort), F7 and F8 (priority), F9 (signal) and q (quit).
+.SH DISK
+Show disk space, for every filesystem or only those holding the named files.
+.B df
+is another name for this command.
+.TP
+.BR \-a ", " \-\-all
+Include filesystems with no space of their own, and repeats.
+.TP
+.BR \-h ", " \-\-human\-readable
+Sizes in powers of 1024.
+.TP
+.BR \-H ", " \-\-si
+Sizes in powers of 1000.
+.TP
+.BR \-k ", " \-\-kib
+Count in 1024-byte blocks, the default.
+.TP
+.BR \-B ", " \-\-block\-size " \fIsize\fR"
+Count in blocks of this size.
+.TP
+.BR \-i ", " \-\-inodes
+Show inodes instead of space.
+.TP
+.BR \-l ", " \-\-local
+Only local filesystems.
+.TP
+.BR \-P ", " \-\-portability
+POSIX headings.
+.TP
+.BR \-t ", " \-\-type " \fItype\fR"
+Only this type.
+May be repeated.
+.TP
+.BR \-x ", " \-\-exclude\-type " \fItype\fR"
+Leave out this type.
+May be repeated.
+.TP
+.BR \-T ", " \-\-print\-type
+Show each filesystem's type.
+.TP
+.B \-\-total
+Add a line with the totals.
+.TP
+.BR \-\-output [=\fIfields\fR]
+Choose the columns: source, fstype, itotal, iused, iavail, ipcent, size, used, avail, pcent, file, target.
+.TP
+.BI \-\-warn " percent"
+Exit with status 3 when any filesystem is fuller than this.
+.TP
+.B \-\-json
+Print JSON, with sizes in bytes.
+.SH MEM
+Show memory and swap.
+.B free
+is another name for this command.
+.TP
+.BR \-b ", " \-k ", " \-m ", " \-g
+Count in bytes, kibibytes, mebibytes or gibibytes; also
+.BR \-\-bytes ", " \-\-kibi ", " \-\-mebi ", " \-\-gibi ", " \-\-tebi " and " \-\-pebi .
+.TP
+.BR \-\-kilo ", " \-\-mega ", " \-\-giga ", " \-\-tera ", " \-\-peta
+Count in powers of 1000.
+.TP
+.BR \-h ", " \-\-human
+Choose a readable unit for each number.
+.TP
+.B \-\-si
+Use powers of 1000 instead of 1024.
+.TP
+.BR \-l ", " \-\-lohi
+Show low and high memory.
+.TP
+.BR \-L ", " \-\-line
+Print one line.
+.TP
+.BR \-t ", " \-\-total
+Add a line with RAM and swap together.
+.TP
+.BR \-v ", " \-\-committed
+Show memory promised to programs.
+.TP
+.BR \-w ", " \-\-wide
+Show buffers and cache separately.
+.TP
+.BR \-s ", " \-\-seconds " \fIseconds\fR"
+Repeat at this interval.
+.TP
+.BR \-c ", " \-\-count " \fIcount\fR"
+Stop after this many reports.
+.TP
+.B \-\-container
+Inside a container, show its own limits instead of the host's memory.
+.TP
+.BI \-\-warn " percent"
+Exit with status 3 when more memory than this is used.
+.TP
+.B \-\-json
+Print JSON, in bytes.
+.SH IO
+Show how busy the disks are.
+.B iostat
+is another name for this command.
+The first report covers the time since the machine started.
+.TP
+.BR \-c ", " \-\-cpu
+Only processor use.
+.TP
+.BR \-d ", " \-\-disk
+Only disks.
+.TP
+.BR \-x ", " \-\-extended
+Add request sizes, waiting times and %util, which can reach 100% on an SSD with speed to spare.
+.TP
+.BR \-s ", " \-\-short
+Fewer, narrower columns.
+.TP
+.BR \-p ", " \-\-partitions " \fIdisks\fR"
+Also show partitions, of every disk or of those listed (DISK,DISK or ALL).
+.TP
+.BR \-k ", " \-\-kibi
+Count in kibibytes (the default).
+.TP
+.BR \-m ", " \-\-mebi
+Count in mebibytes.
+.TP
+.BR \-h ", " \-\-readable
+Same as \-\-human \-\-pretty.
+.TP
+.B \-\-human
+Sizes like 1.5M.
+.TP
+.B \-\-pretty
+Put the disk's name last.
+.TP
+.BI \-\-dec " n"
+Decimal places: 0, 1 or 2.
+.TP
+.BR \-N ", " \-\-names
+Show the names of device\-mapper volumes.
+.TP
+.BR \-t ", " \-\-time
+Print the time of each report.
+.TP
+.BR \-y ", " \-\-skip\-first
+Skip the report that covers the time since the start.
+.TP
+.BR \-z ", " \-\-active
+Leave out disks that did nothing.
+.TP
+.BR \-o ", " \-\-output " \fIformat\fR"
+Output format: JSON.
+.TP
+.B \-\-json
+Print JSON, same as \-o JSON.
+.SH CPU
+Show the use of each processor.
+.B mpstat
+is another name for this command.
+.TP
+.BR \-P ", " \-\-processors " \fIlist\fR"
+Processors to show, such as 0,2\-4 or ALL; "all" alone is their average.
+.TP
+.BR \-u ", " \-\-use
+Show use (the default, unless \-I is given).
+.TP
+.BR \-I ", " \-\-interrupts " \fIkind\fR"
+Show interrupts a second: SUM, CPU (each one), SCPU (software ones) or ALL.
+.TP
+.BR \-n ", " \-\-nodes
+Show use for each NUMA node.
+.TP
+.BR \-N ", " \-\-node\-list " \fIlist\fR"
+NUMA nodes to show, such as 0,1 or ALL.
+.TP
+.BR \-T ", " \-\-topology
+Show which core, socket and node each processor is on.
+.TP
+.BR \-A ", " \-\-all
+Everything: \-n \-u \-I ALL \-P ALL.
+.TP
+.BI \-\-dec " n"
+Decimal places: 0, 1 or 2.
+.TP
+.BR \-o ", " \-\-output " \fIformat\fR"
+Output format: JSON.
+.TP
+.B \-\-json
+Print JSON, same as \-o JSON.
+.SH PROC
+Show what each process is using.
+.B pidstat
+is another name for this command.
+Without \-p, only processes that did something are listed.
+.TP
+.BR \-u ", " \-\-use
+Processor time (the default).
+.TP
+.BR \-r ", " \-\-memory
+Memory and page faults.
+.TP
+.BR \-s ", " \-\-stack
+Stack size.
+.TP
+.BR \-d ", " \-\-disk
+Disk reads and writes.
+.TP
+.BR \-w ", " \-\-switches
+Switches between processes.
+.TP
+.BR \-v ", " \-\-files
+Threads and open files.
+.TP
+.BR \-R ", " \-\-realtime
+Scheduling policy and realtime priority.
+.TP
+.BR \-p ", " \-\-pid " \fIlist\fR"
+Processes to show: numbers such as 1,200, SELF or ALL.
+.TP
+.BR \-C ", " \-\-command " \fIpattern\fR"
+Only commands whose name matches this regular expression.
+.TP
+.BR \-G ", " \-\-process " \fIpattern\fR"
+Only processes whose name matches, with all their threads.
+.TP
+.BR \-U ", " \-\-user " \fIname\fR"
+Show user names, and only NAME's processes when given.
+.TP
+.BR \-t ", " \-\-threads
+Also show each thread.
+.TP
+.BR \-T ", " \-\-total " \fIkind\fR"
+Count the process alone (TASK), with its finished children (CHILD), or both (ALL).
+.TP
+.BR \-l ", " \-\-long
+Show each command with its arguments.
+.TP
+.BR \-I ", " \-\-divide
+Divide %CPU by the number of processors.
+.TP
+.BR \-h ", " \-\-one\-line
+Everything about a process on one line, without averages.
+.TP
+.BR \-H ", " \-\-epoch
+Show times as seconds since 1970.
+.TP
+.B \-\-human
+Sizes like 1.5M.
+.TP
+.BI \-\-dec " n"
+Decimal places: 0, 1 or 2.
+.TP
+.BR \-o ", " \-\-output " \fIformat\fR"
+Output format: JSON.
+.TP
+.B \-\-json
+Print JSON, same as \-o JSON.
+.SH NET
+Show the speed of each network interface, measured over one second, and its totals since the machine started.
+.B vnstat
+is another name for this command.
+.TP
+.BR \-l ", " \-\-live
+Keep showing the speed of one interface.
+.TP
+.BR \-i ", " \-\-iface " \fIname\fR"
+Which interface to show.
+.TP
+.B \-\-bits
+Show speeds in bits instead of bytes.
+.TP
+.BI \-\-count " N"
+With
+.BR \-\-live ,
+stop after N lines.
+.TP
+.B \-\-iflist
+List the interfaces.
+.TP
+.B \-\-json
+Print JSON.
+.SH EXIT STATUS
+.TP
+.B 0
+Fine.
+.TP
+.B 1
+Something could not be read.
+.TP
+.B 2
+Wrong usage.
+.TP
+.B 3
+Over a
+.B \-\-warn
+limit.
+.SH FILES
+.TP
+.I ~/.config/bldstat/config.toml
+Settings for the live screen: refresh_seconds, color, interface and network_unit.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+When set, the live screen uses no color.
+.TP
+.B XDG_CONFIG_HOME
+Where to look for the settings file instead of ~/.config.
+.SH EXAMPLES
+.TP
+.B bstat disk \-h /home
+Space on the filesystem that holds /home.
+.TP
+.B bstat disk \-\-warn 90 || echo "A disk is filling up"
+Warn from a script.
+.TP
+.B bstat io \-x 1 5
+Five one-second reports of disk activity.
+.TP
+.B bstat net \-l \-i eth0
+Watch one interface.
+.SH SEE ALSO
+.BR df (1),
+.BR free (1),
+.BR htop (1),
+.BR iostat (1),
+.BR mpstat (1),
+.BR pidstat (1),
+.BR vnstat (1)

@@ -1,0 +1,75 @@
+/// The settings file, `~/.config/bldstat/config.toml`. It changes the live screen and the default
+/// interface only, never the output of the report commands, so scripts behave alike everywhere.
+namespace bldstat
+
+pub struct Settings {
+    pub refresh_ms: u64 = 1500,
+    pub color: bool = true,
+    pub interface: Option<str> = .None,
+    /// Show network speeds in bits rather than bytes.
+    pub bits: bool = false,
+}
+
+pub const SHORTEST_MS: u64 = 100
+pub const LONGEST_MS: u64 = 3_600_000
+
+/// Seconds as milliseconds, when they make a sensible refresh rate.
+pub fn interval_ms(seconds: f64) -> Option<u64> {
+    if !(seconds >= 0.1 && seconds <= 3600.0) { return .None }
+    .Some((seconds * 1000.0 + 0.5).to_u64())
+}
+
+/// Reads settings from TOML. Each bad one is reported and keeps its default.
+pub fn parse_settings(text: str) -> (Settings, Vec<str>) {
+    let out: Settings = Settings {}
+    let notes: Vec<str> = []
+    let doc: toml.Value = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => { notes.push("line $line: ${terminal.sanitize_visible(msg)}"); return (out, notes) },
+    }
+    let toml.Value.Table { entries } = doc else { return (out, notes) }
+    for e in entries {
+        match e.key {
+            "refresh_seconds" => {
+                let given: f64 = match e.value { .Float { v } => v, .Int { v } => v.to_f64(), _ => -1.0 }
+                match interval_ms(given) { .Some(ms) => out.refresh_ms = ms, .None => notes.push("refresh_seconds must be a number from 0.1 to 3600") }
+            },
+            "color" => match e.value {
+                .Str { v } => if v == "auto" { out.color = true } else if v == "never" { out.color = false } else { notes.push("color must be \"auto\" or \"never\"") },
+                _ => notes.push("color must be \"auto\" or \"never\""),
+            },
+            "interface" => match e.value { .Str { v } => out.interface = .Some(v.clone()), _ => notes.push("interface must be a name in quotes") },
+            "network_unit" => match e.value {
+                .Str { v } => if v == "bytes" { out.bits = false } else if v == "bits" { out.bits = true } else { notes.push("network_unit must be \"bytes\" or \"bits\"") },
+                _ => notes.push("network_unit must be \"bytes\" or \"bits\""),
+            },
+            other => notes.push("unknown setting '${terminal.sanitize_visible(other)}'"),
+        }
+    }
+    (out, notes)
+}
+
+/// Loads the file named by `--config`, or the usual one. A missing usual file is not a mistake.
+pub fn load_settings(given: Option<str>) -> (Settings, Vec<str>) needs { std.sys.Fs, std.sys.Env } {
+    let (path, named): (str, bool) = match given {
+        .Some(p) => (p.clone(), true),
+        .None => {
+            let base: str = match std.sys.Env.var("XDG_CONFIG_HOME") {
+                .Some(dir) => if dir.starts_with("/") { dir } else { "" },
+                .None => "",
+            }
+            if base.len() == 0 { base = "${std.sys.Env.var("HOME") ?? ""}/.config" }
+            ("$base/bldstat/config.toml", false)
+        },
+    }
+    let text: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if !named && kind is .NotFound { return (Settings {}, []) }
+            return (Settings {}, ["${terminal.sanitize_visible(path)}: ${reason(kind)}"])
+        },
+        std.Malformed { .. } => return (Settings {}, ["${terminal.sanitize_visible(path)}: not valid UTF-8"]),
+    }
+    let (found, problems) = parse_settings(text)
+    let notes: Vec<str> = []
+    for p in problems { notes.push("${terminal.sanitize_visible(path)}: $p") }
+    (found, notes)
+}

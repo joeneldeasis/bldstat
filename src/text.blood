@@ -1,0 +1,88 @@
+/// Small text helpers shared by the parsers and the commands.
+namespace bldstat
+
+/// The words of `line`, split on blanks.
+pub fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in line.replace("\t", " ").split(" ") { if part.len() > 0 { out.push(part.clone()) } }
+    out
+}
+
+pub fn num(word: str) -> Option<u64> { let n: Option<u64> = try std.num.parse_u64(word); n }
+
+/// Word `i` of `w` as a number.
+pub fn num_at(w: [str], i: u64) -> Option<u64> { if i < w.len() { num(w[i]) } else { .None } }
+
+/// Undoes the octal escapes (`\040`) the kernel writes for blanks in paths.
+pub fn unescape_octal(s: str) -> str {
+    let b: [u8] = s
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '\\' && i + 3 < b.len() && octal(b[i + 1]) && octal(b[i + 2]) && octal(b[i + 3]) {
+            let v: u64 = (b[i + 1] - '0').to_u64() * 64 + (b[i + 2] - '0').to_u64() * 8 + (b[i + 3] - '0').to_u64()
+            out.push_byte((v & 0xFF).to_u8())
+            i += 4
+        } else { out.push_byte(b[i]); i += 1 }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn octal(c: u8) -> bool { c >= '0' && c <= '7' }
+
+/// `s` in `width` cells, padded on the left when `right`.
+pub fn pad(s: str, width: u64, right: bool) -> str {
+    let gap: str = ""
+    for _ in s.str_width()..width { gap.push(" ") }
+    if right { "$gap$s" } else { "$s$gap" }
+}
+
+/// `part / whole` as a whole percentage, rounded up. `None` when `whole` is 0.
+pub fn percent_up(part: u64, whole: u64) -> Option<u64> {
+    if whole == 0 { return .None }
+    let scaled: std.u64.Wide = std.u64.mul_wide(part, 100)
+    let (q, r): (u64, u64) = try { std.u64.div_rem_wide(scaled, whole)? } catch {
+        std.DivByZero {} => return .None,
+        std.Overflow {} => return .None,
+    }
+    .Some(if r > 0 { q + 1 } else { q })
+}
+
+/// `n / d`, rounded up.
+pub fn div_up(n: u64, d: u64) -> u64 { if n % d == 0 { n / d } else { n / d + 1 } }
+
+/// A JSON string, with everything that could drive a terminal escaped.
+pub fn json_str(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 2)
+    procs.push_json_str(mut out, s)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn json_num(n: Option<u64>) -> str { match n { .Some(v) => "$v", .None => "null" } }
+
+/// Writes `text` whole. A reader that went away is not an error.
+pub fn emit(text: str) -> u8 needs { std.sys.Stdio } {
+    try { let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+/// Writes one report of several. `Some` is the exit status to stop with: the reader went away, or
+/// writing failed.
+pub fn send(text: str) -> Option<u8> needs { std.sys.Stdio } {
+    try { if std.sys.Stdio.write_out_or_broken_pipe(text)? { .None } else { .Some(0) } } catch { std.sys.IoError { .. } => .Some(1) }
+}
+
+/// Prints why parsing stopped: help goes to standard output and exits 0, mistakes exit 2.
+pub fn explain(u: cli.Usage) -> u8 needs { std.sys.Stdio } {
+    if u.code == 0 { return emit(if u.message.ends_with("\n") { u.message.clone() } else { "${u.message}\n" }) }
+    std.sys.Stdio.eprintln(u.message.trim())
+    2
+}
+
+/// Says what is wrong with the options, and gives the exit status for it.
+pub fn wrong_usage(command: str, why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$command: $why"); 2 }
+
+pub fn read_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    try { std.sys.Fs.read_into(path, mut b)? } catch { std.sys.IoError { .. } => return .None }
+    .Some(std.text.from_utf8_lossy(b.view_of()))
+}

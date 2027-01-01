@@ -1,0 +1,386 @@
+/// `bstat proc`: what each process is using, with the options and figures of `pidstat`.
+namespace bldstat
+
+/// Show what each process is using, like pidstat. Without -p, only those that did something.
+@derive(cli.Command)
+pub struct ProcCli {
+    /// Processor time (the default)
+    @cli.Command(short: "u", long: "use") pub usage: bool,
+    /// Memory and page faults
+    @cli.Command(short: "r") pub memory: bool,
+    /// Stack size
+    @cli.Command(short: "s") pub stack: bool,
+    /// Disk reads and writes
+    @cli.Command(short: "d") pub disk: bool,
+    /// Switches between processes
+    @cli.Command(short: "w") pub switches: bool,
+    /// Threads and open files
+    @cli.Command(short: "v") pub files: bool,
+    /// Scheduling policy and realtime priority
+    @cli.Command(short: "R") pub realtime: bool,
+    /// Processes to show: numbers such as 1,200, SELF or ALL
+    @cli.Command(short: "p", value_name: "LIST") pub pid: Option<str>,
+    /// Only commands whose name matches this regular expression
+    @cli.Command(short: "C", value_name: "PATTERN") pub command: Option<str>,
+    /// Only processes whose name matches, with all their threads
+    @cli.Command(short: "G", value_name: "PATTERN") pub process: Option<str>,
+    /// Show user names, and only NAME's processes when given
+    @cli.Command(short: "U", value_name: "NAME") pub user: Option<str>,
+    /// Also show each thread
+    @cli.Command(short: "t") pub threads: bool,
+    /// Count the process alone (TASK), with its finished children (CHILD), or both (ALL)
+    @cli.Command(short: "T", value_name: "KIND") pub total: Option<str>,
+    /// Show each command with its arguments
+    @cli.Command(short: "l") pub long: bool,
+    /// Divide %CPU by the number of processors
+    @cli.Command(short: "I") pub divide: bool,
+    /// Everything about a process on one line, without averages
+    @cli.Command(short: "h") pub one_line: bool,
+    /// Show times as seconds since 1970
+    @cli.Command(short: "H") pub epoch: bool,
+    /// Sizes like 1.5M
+    pub human: bool,
+    /// Decimal places: 0, 1 or 2
+    @cli.Command(value_name: "N") pub dec: Option<u64>,
+    /// Output format: JSON
+    @cli.Command(short: "o", value_name: "FORMAT") pub output: Option<str>,
+    /// Print JSON, same as -o JSON
+    pub json: bool,
+    /// Seconds between reports, and how many to make
+    @cli.Command(positional: true, value_name: "INTERVAL|COUNT") pub rest: Vec<str>,
+}
+
+/// One table. The `With` ones count finished children too.
+@derive(Copy, std.Eq, std.Show)
+pub enum Sheet { Use, Memory, Stack, Disk, Switches, Files, Realtime, WithUse, WithFaults }
+
+/// A task and what it did over one interval.
+pub struct Doing {
+    pub task: procs.Task,
+    pub grown: Vec<Option<u64>>,
+    /// Averages over the reports so far, or simply the current levels.
+    pub levels: Vec<Option<u64>>,
+}
+
+/// What the figures are divided by.
+@derive(Copy)
+pub struct Base {
+    pub secs: f64,
+    /// How many reports the growth covers; children's totals are given per report.
+    pub reports: u64 = 1,
+    pub ncpu: u64,
+    pub mem_total: u64,
+    pub divide: bool = false,
+    pub average: bool = false,
+}
+
+pub fn doing(before: Option<procs.TaskReading>, now: procs.TaskReading) -> Vec<Doing> {
+    let old: Map<u64, u64> = Map.new()
+    if before is .Some(b) { for i in 0..b.tasks.len() { let _ = old.insert(task_key(b.tasks[i]), i) } }
+    let out: Vec<Doing> = []
+    for t in now.tasks {
+        let was: Option<u64> = match old.get_cloned(task_key(t)) { .Some(i) => match before { .Some(b) => if b.tasks[i].start == t.start { .Some(i) } else { .None }, .None => .None }, .None => .None }
+        let change: Vec<Option<u64>> = []
+        for k in 0..t.counts.len() {
+            change.push(match (before, was) {
+                (.Some(b), .Some(i)) => grown(b.tasks[i].counts[k], t.counts[k]),
+                // It started since the last reading, so its counters began at 0.
+                _ => t.counts[k],
+            })
+        }
+        out.push(Doing { task: t.clone(), grown: change, levels: t.levels.clone() })
+    }
+    out
+}
+
+/// A process and its first thread have the same number.
+priv fn task_key(t: procs.Task) -> u64 { t.pid.to_u64() * 2 + (if t.of is .Some(_) { 1 } else { 0 }) }
+
+priv fn percent_of(ns: Option<u64>, secs: f64) -> Option<f64> { scaled(per(ns, secs), 1.0e-7) }
+
+priv fn kib(n: Option<u64>) -> Option<f64> { .Some(n?.to_f64() / 1024.0) }
+
+priv fn policy_name(n: Option<u64>) -> str {
+    match n {
+        .Some(0) => "NORMAL", .Some(1) => "FIFO", .Some(2) => "RR", .Some(3) => "BATCH", .Some(4) => "ISO", .Some(5) => "IDLE", .Some(6) => "DEADLN", _ => "-",
+    }
+}
+
+priv fn per_report(n: Option<u64>, unit: u64, b: Base) -> Cell {
+    .Count { v: match n { .Some(v) => .Some(v / unit / std.num.max<u64>(b.reports, 1)), .None => .None } }
+}
+
+pub fn proc_items(d: Doing, sheet: Sheet, b: Base) -> Vec<Item> {
+    let g: Vec<Option<u64>> = d.grown.clone()
+    let l: Vec<Option<u64>> = d.levels.clone()
+    match sheet {
+        .Use => {
+            // User time includes the time spent running guests.
+            let own: Option<u64> = match g[procs.USER] { .Some(u) => .Some(std.u64.saturating_sub(u, g[procs.GUEST] ?? 0)), .None => .None }
+            let all: Option<f64> = percent_of(sum_known([g[procs.USER], g[procs.SYSTEM]]), b.secs)
+            [
+                item("%usr", 8, .Percent { v: percent_of(own, b.secs) }), item("%system", 8, .Percent { v: percent_of(g[procs.SYSTEM], b.secs) }),
+                item("%guest", 8, .Percent { v: percent_of(g[procs.GUEST], b.secs) }), item("%wait", 8, .Percent { v: percent_of(g[procs.WAITED], b.secs) }),
+                item("%CPU", 8, .Percent { v: if b.divide { scaled(all, 1.0 / b.ncpu.to_f64()) } else { all } }),
+                item("CPU", 6, .Count { v: if b.average { .None } else { d.task.processor } }),
+            ]
+        },
+        .Memory => [
+            item("minflt/s", 10, .Num { v: per(g[procs.MINOR], b.secs) }), item("majflt/s", 10, .Num { v: per(g[procs.MAJOR], b.secs) }),
+            item("VSZ", 8, .Whole { v: kib(l[procs.VIRT]) }), item("RSS", 8, .Whole { v: kib(l[procs.RESIDENT]) }),
+            item("%MEM", 7, .Percent { v: scaled(ratio(l[procs.RESIDENT], .Some(b.mem_total)), 100.0) }),
+        ],
+        .Stack => [item("StkSize", 8, .Whole { v: kib(l[procs.STACK]) }), item("StkRef", 8, .Whole { v: kib(l[procs.STACK_USED]) })],
+        .Disk => [
+            item("kB_rd/s", 10, .Size { v: scaled(per(g[procs.READ], b.secs), 1.0 / 1024.0) }), item("kB_wr/s", 10, .Size { v: scaled(per(g[procs.WRITTEN], b.secs), 1.0 / 1024.0) }),
+            item("kB_ccwr/s", 10, .Size { v: scaled(per(g[procs.CANCELLED], b.secs), 1.0 / 1024.0) }), item("iodelay", 8, per_report(g[procs.IO_TICKS], 1, b)),
+        ],
+        .Switches => [item("cswch/s", 10, .Num { v: per(g[procs.SWITCHES], b.secs) }), item("nvcswch/s", 10, .Num { v: per(g[procs.FORCED], b.secs) })],
+        .Files => [item("threads", 8, .Count { v: l[procs.THREADS] }), item("fd-nr", 8, .Count { v: l[procs.FILES] })],
+        .Realtime => [item("prio", 5, .Count { v: d.task.rt_priority }), item("policy", 7, .Word { s: policy_name(d.task.policy) })],
+        .WithUse => [
+            item("usr-ms", 10, per_report(match g[procs.WITH_USER] { .Some(u) => .Some(std.u64.saturating_sub(u, g[procs.WITH_GUEST] ?? 0)), .None => .None }, 1_000_000, b)),
+            item("system-ms", 10, per_report(g[procs.WITH_SYSTEM], 1_000_000, b)), item("guest-ms", 10, per_report(g[procs.WITH_GUEST], 1_000_000, b)),
+        ],
+        .WithFaults => [item("minflt-nr", 10, per_report(g[procs.WITH_MINOR], 1, b)), item("majflt-nr", 10, per_report(g[procs.WITH_MAJOR], 1, b))],
+    }
+}
+
+/// The counters that make a task worth listing in `sheet`. None means every task is.
+priv fn telling(sheet: Sheet) -> Vec<u64> {
+    match sheet {
+        .Use => [procs.USER, procs.SYSTEM], .Memory => [procs.MINOR, procs.MAJOR], .Disk => [procs.READ, procs.WRITTEN, procs.CANCELLED, procs.IO_TICKS],
+        .Switches => [procs.SWITCHES, procs.FORCED], .WithUse => [procs.WITH_USER, procs.WITH_SYSTEM], .WithFaults => [procs.WITH_MINOR, procs.WITH_MAJOR],
+        .Stack | .Files | .Realtime => [],
+    }
+}
+
+/// Whether `d` did anything `sheet` shows.
+pub fn active(d: Doing, sheet: Sheet) -> bool {
+    let keys: Vec<u64> = telling(sheet)
+    // macOS counts nanoseconds, so there nearly every process did something; Linux counts ticks.
+    let least: u64 = if sheet == .Use || sheet == .WithUse { 1_000_000_000 / procs.LINUX_HZ } else { 1 }
+    let sum: u64 = 0
+    for k in keys { sum = std.u64.saturating_add(sum, d.grown[k] ?? 0) }
+    keys.len() == 0 || sum >= least
+}
+
+/// How rows are named and arranged.
+pub struct ProcLook {
+    pub users: Option<Map<u64, str>>,
+    pub threads: bool,
+    pub long: bool,
+    pub every: bool,
+    pub style: Style,
+}
+
+priv fn user_of(users: Map<u64, str>, uid: u32) -> str { users.get_cloned(uid.to_u64()) ?? "$uid" }
+
+priv fn command_text(t: procs.Task, long: bool) -> str {
+    let s: str = if long && t.args.len() > 0 { joined(t.args, " ") } else { t.name.clone() }
+    let safe: str = terminal.sanitize_visible(s.trim())
+    if t.of is .Some(_) { "|__$safe" } else { safe }
+}
+
+/// One table holding the figures of every sheet in `sheets`.
+pub fn render_procs(rows: [Doing], sheets: [Sheet], b: Base, look: ProcLook, from: str, to: str, headings: bool) -> str {
+    let nobody: Doing = Doing {
+        task: procs.Task { pid: 0, uid: 0, name: "", start: 0, counts: [], levels: [] },
+        grown: Vec.filled<Option<u64>>(procs.COUNTS, .None), levels: Vec.filled<Option<u64>>(procs.LEVELS, .None),
+    }
+    let out: str = "\n${pad(from, 11, false)}${if look.users is .Some(_) { "     USER" } else { "   UID" }}${if look.threads { "      TGID       TID" } else { "       PID" }}"
+    for s in sheets { out.push(heads(proc_items(nobody, s, b))) }
+    out.push("  Command\n")
+    if !headings { out = "" }
+    for d in rows {
+        if !look.every { if !(for s in sheets { if active(d, s) { break true } } else { false }) { continue } }
+        let who: str = match look.users { .Some(u) => pad(terminal.sanitize_visible(user_of(u, d.task.uid)), 9, true), .None => pad("${d.task.uid}", 6, true) }
+        let number: str = if !look.threads { pad("${d.task.pid}", 10, true) } else if d.task.of is .Some(_) { "${pad("-", 10, true)}${pad("${d.task.pid}", 10, true)}" } else { "${pad("${d.task.pid}", 10, true)}${pad("-", 10, true)}" }
+        out.push("${pad(to, 11, false)}$who$number")
+        for s in sheets { out.push(cells(proc_items(d, s, b), look.style)) }
+        out.push("  ${command_text(d.task, look.long)}\n")
+    }
+    out
+}
+
+/// The names JSON uses where a heading would be ambiguous without its percent sign.
+priv fn proc_key(head: str) -> str { match head { "%CPU" => "cpu", "CPU" => "processor", "%MEM" => "mem", _ => json_key(head) } }
+
+pub fn procs_json(rows: [Doing], sheets: [Sheet], b: Base, look: ProcLook) -> str {
+    let out: Vec<str> = []
+    for d in rows {
+        if !look.every { if !(for s in sheets { if active(d, s) { break true } } else { false }) { continue } }
+        let f: Vec<str> = ["\"uid\": ${d.task.uid}"]
+        if look.users is .Some(u) { f.push("\"user\": ${json_str(user_of(u, d.task.uid))}") }
+        match d.task.of { .Some(p) => { f.push("\"pid\": $p"); f.push("\"tid\": ${d.task.pid}") }, .None => f.push("\"pid\": ${d.task.pid}") }
+        for s in sheets { for it in proc_items(d, s, b) { f.push("${json_str(proc_key(it.head))}: ${it.cell.json(look.style.dec)}") } }
+        f.push("\"command\": ${json_str(if look.long && d.task.args.len() > 0 { joined(d.task.args, " ") } else { d.task.name.clone() })}")
+        out.push("{${joined(f, ", ")}}")
+    }
+    json_rows("tasks", out)
+}
+
+/// The levels seen so far, to be averaged at the end.
+pub struct Tally { pub start: u64, pub sums: Vec<Option<u64>>, pub n: u64 }
+
+pub fn tally(mut all: Map<u64, Tally>, rows: [Doing]) {
+    for d in rows {
+        let key: u64 = task_key(d.task)
+        let t: Tally = match all.get_cloned(key) { .Some(old) => if old.start == d.task.start { old } else { fresh_tally(d) }, .None => fresh_tally(d) }
+        for i in 0..t.sums.len() { t.sums[i] = match (t.sums[i], d.levels[i]) { (.Some(a), .Some(b)) => .Some(std.u64.saturating_add(a, b)), _ => .None } }
+        t.n += 1
+        let _ = all.insert(key, t)
+    }
+}
+
+priv fn fresh_tally(d: Doing) -> Tally { Tally { start: d.task.start, sums: Vec.filled<Option<u64>>(procs.LEVELS, .Some(0)), n: 0 } }
+
+/// Which tasks the options choose.
+pub struct Filter { pub pids: Option<Vec<u64>>, pub command: Option<str>, pub process: Option<str>, pub uid: Option<u32> }
+
+pub fn Filter.pick(f: Filter, move r: procs.TaskReading) -> procs.TaskReading needs { Probe } {
+    let kept: Vec<procs.Task> = []
+    let family: bool = false
+    for t in r.tasks {
+        // Threads follow their process in the list.
+        if t.of is .None { family = match f.process { .Some(p) => Probe.matches(p, t.name) ?? false, .None => true } }
+        if !family { continue }
+        if f.pids is .Some(ids) { if !ids.contains((t.of ?? t.pid).to_u64()) { continue } }
+        if f.uid is .Some(u) { if t.uid != u { continue } }
+        if f.command is .Some(p) { if !(Probe.matches(p, t.name) ?? false) { continue } }
+        kept.push(t.clone())
+    }
+    r.tasks = kept
+    r
+}
+
+/// The process numbers in `-p`. The outer `None` means it could not be read, the inner one ALL.
+priv fn pid_list(text: str) -> Option<Option<Vec<u64>>> {
+    let out: Vec<u64> = []
+    for part in text.split(",") {
+        if part == "ALL" { return .Some(.None) }
+        out.push(if part == "SELF" { std.os.current_pid().to_u64() } else { num(part)? })
+    }
+    .Some(.Some(out))
+}
+
+pub fn run_proc(name: str, args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, Probe, procs.Procs } {
+    let me: str = "$name proc"
+    let c: ProcCli = try { cli.parse_versioned<ProcCli>(me, "", join_optional(args, 'U', "ursdwvRtlIhH", "user", ""))? } catch { u => return explain(u) }
+    let .Some(t) = timing_of(c.rest) else { return wrong_usage(me, TIMING_HELP) }
+    let .Some(asked) = is_json(c.output) else { return wrong_usage(me, "-o takes JSON") }
+    if (c.dec ?? 2) > 2 { return wrong_usage(me, "--dec takes 0, 1 or 2") }
+    let (alone, with_children): (bool, bool) = match c.total ?? "TASK" {
+        "TASK" => (true, false), "CHILD" => (false, true), "ALL" => (true, true), _ => return wrong_usage(me, "-T takes TASK, CHILD or ALL"),
+    }
+    for pattern in [(c.command ?? "").clone(), (c.process ?? "").clone()] {
+        if Probe.matches(pattern, "") is .None { return wrong_usage(me, "'${terminal.sanitize_visible(pattern)}' is not a valid regular expression") }
+    }
+    let some: bool = c.usage || c.memory || c.stack || c.disk || c.switches || c.files || c.realtime
+    let sheets: Vec<Sheet> = []
+    for s in [
+        (alone && (c.usage || !some), Sheet.Use), (with_children && (c.usage || !some), Sheet.WithUse), (alone && c.memory, Sheet.Memory), (with_children && c.memory, Sheet.WithFaults),
+        (alone && c.stack, Sheet.Stack), (alone && c.disk, Sheet.Disk), (alone && c.switches, Sheet.Switches), (alone && c.files, Sheet.Files), (alone && c.realtime, Sheet.Realtime),
+    ] { if s.0 { sheets.push(s.1) } }
+    if sheets.len() == 0 { return wrong_usage(me, "-T CHILD counts only processor time (-u) and page faults (-r)") }
+
+    let filter: Filter = Filter { pids: .None, command: match c.command { .Some(p) => .Some(p.clone()), .None => .None }, process: match c.process { .Some(p) => .Some(p.clone()), .None => .None }, uid: .None }
+    if c.pid is .Some(text) {
+        let .Some(list) = pid_list(text) else { return wrong_usage(me, "-p takes process numbers such as 1,200, SELF or ALL") }
+        filter.pids = list
+    }
+    let users: Option<Map<u64, str>> = if c.user is .Some(_) { .Some(procs.Procs.users()) } else { .None }
+    if c.user is .Some(wanted) && wanted.len() > 0 {
+        if users is .Some(known) { known.for_each(|uid: u64, n: str| { if n == wanted { filter.uid = .Some(uid.to_u32()) } }) }
+        if filter.uid is .None { std.sys.Stdio.eprintln("$me: no user named '${terminal.sanitize_visible(wanted)}'"); return 1 }
+    }
+    // One process in one table reads better as a list, with its headings once.
+    let single: bool = sheets.len() == 1 && !c.threads && !c.one_line && (match filter.pids { .Some(ids) => ids.len() == 1, .None => false })
+    let want: procs.Want = procs.Want { threads: c.threads, io: c.disk, stack: c.stack, files: c.files, args: c.long, wait: c.usage || !some }
+    let origin: procs.TaskReading = try { filter.pick(procs.Procs.tasks(want)?) } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$me: ${terminal.sanitize_visible(path)}: ${reason(kind)}"); return 1 },
+    }
+    if filter.pids is .Some(ids) && origin.tasks.len() == 0 {
+        std.sys.Stdio.eprintln("$me: ${if ids.len() == 1 { "no such process" } else { "none of these processes exist" }}")
+        return 1
+    }
+    explain_hidden(me, origin, sheets)
+    if c.threads && std.os.target() is .MacOs { std.sys.Stdio.eprintln("$me: threads are not listed on macOS") }
+
+    let look: ProcLook = ProcLook { users, threads: c.threads, long: c.long, every: c.pid is .Some(_), style: Style { dec: c.dec ?? 2, human: c.human, bytes: true } }
+    let base: Base = Base { secs: 0.0, ncpu: origin.ncpu, mem_total: origin.mem_total, divide: c.divide }
+    let json: bool = asked || c.json
+    let h: Host = host_now()
+    if send(if json { json_open(h, origin.ncpu) } else { banner(h, origin.ncpu) }) is .Some(code) { return code }
+    if t.interval == 0 {
+        base.secs = seconds(h.uptime_ns)
+        let now: str = stamp(c.epoch, origin.now_unix, h)
+        let rows: Vec<Doing> = doing(.None, origin)
+        return emit(if json { "${json_reading(proc_json_parts(rows, sheets, base, look, now), true)}$JSON_CLOSE" } else { report(rows, sheets, base, look, now, now, true, c.one_line) })
+    }
+    let pace: Pace = Pace.begin(t, t.count)
+    let last: procs.TaskReading = origin.clone()
+    let from: str = stamp(c.epoch, last.now_unix, h)
+    let seen: Map<u64, Tally> = Map.new()
+    loop (done: u64 = 0) {
+        if !pace.wait() {
+            if json { break emit(JSON_CLOSE) }
+            if done == 0 || c.one_line { break 0 }
+            base.secs = seconds(std.u64.saturating_sub(last.taken_ns, origin.taken_ns))
+            base.reports = done
+            base.average = true
+            let rows: Vec<Doing> = doing(.Some(origin), last)
+            for d in mut rows {
+                if seen.get_view(task_key(d.task)) is .Some(sum) { for i in 0..d.levels.len() { d.levels[i] = match sum.sums[i] { .Some(n) => .Some(n / std.num.max<u64>(sum.n, 1)), .None => .None } } }
+            }
+            break emit(report(rows, sheets, base, look, "Average:", "Average:", !single, false))
+        }
+        let now: procs.TaskReading = try { filter.pick(procs.Procs.tasks(want)?) } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$me: ${terminal.sanitize_visible(path)}: ${reason(kind)}"); break 1 } }
+        let to: str = stamp(c.epoch, now.now_unix, host_now())
+        base.secs = seconds(std.u64.saturating_sub(now.taken_ns, last.taken_ns))
+        let rows: Vec<Doing> = doing(.Some(last), now)
+        tally(mut seen, rows)
+        if send(if json { json_reading(proc_json_parts(rows, sheets, base, look, to), done == 0) } else { report(rows, sheets, base, look, from, to, !single || done == 0, c.one_line) }) is .Some(code) { break code }
+        last = now
+        from = to
+        continue(done + 1)
+    }
+}
+
+priv fn stamp(epoch: bool, unix: i64, h: Host) -> str { if epoch { "$unix" } else { h.clock.clone() } }
+
+/// Every table in turn, or with `-h` one line for a process and another for its children's totals.
+priv fn report(rows: [Doing], sheets: [Sheet], b: Base, look: ProcLook, from: str, to: str, headings: bool, one_line: bool) -> str {
+    let out: str = ""
+    if !one_line {
+        for s in sheets { out.push(render_procs(rows, [s], b, look, from, to, headings)) }
+        return out
+    }
+    for children in [false, true] {
+        let group: Vec<Sheet> = []
+        for s in sheets { if (s == .WithUse || s == .WithFaults) == children { group.push(s) } }
+        if group.len() > 0 { out.push(render_procs(rows, group, b, look, "# Time", to, true)) }
+    }
+    out
+}
+
+priv fn proc_json_parts(rows: [Doing], sheets: [Sheet], b: Base, look: ProcLook, now: str) -> Vec<str> {
+    ["\"timestamp\": ${json_str(now)}", procs_json(rows, sheets, b, look)]
+}
+
+/// Says once why figures are missing, so a short list is not taken for an idle machine.
+priv fn explain_hidden(me: str, r: procs.TaskReading, sheets: [Sheet]) needs { std.sys.Stdio } {
+    let hidden: u64 = 0
+    for t in r.tasks {
+        let blank: bool = for s in sheets {
+            let missing: bool = match s {
+                .Use | .Memory | .Disk | .Switches => for k in telling(s) { if t.counts[k] is .Some(_) { break false } } else { true },
+                .Stack => t.levels[procs.STACK] is .None, .Files => t.levels[procs.FILES] is .None, .Realtime => t.policy is .None,
+                .WithUse | .WithFaults => false,
+            }
+            if missing { break true }
+        } else { false }
+        if blank { hidden += 1 }
+    }
+    if hidden > 0 { std.sys.Stdio.eprintln("$me: some figures of $hidden of ${r.tasks.len()} processes are hidden from this user or not kept by this system") }
+}

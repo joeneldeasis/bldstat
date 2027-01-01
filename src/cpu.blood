@@ -1,0 +1,335 @@
+/// `bstat cpu`: use of each processor and its interrupts, with the options and figures of `mpstat`.
+namespace bldstat
+
+/// Show processor use, like mpstat.
+@derive(cli.Command)
+pub struct CpuCli {
+    /// Processors to show, such as 0,2-4 or ALL; "all" alone is their average
+    @cli.Command(short: "P", value_name: "LIST") pub processors: Option<str>,
+    /// Show use (the default, unless -I is given)
+    @cli.Command(short: "u", long: "use") pub usage: bool,
+    /// Show interrupts a second: SUM, CPU (each one), SCPU (software ones) or ALL
+    @cli.Command(short: "I", value_name: "KIND") pub interrupts: Option<str>,
+    /// Show use for each NUMA node
+    @cli.Command(short: "n") pub nodes: bool,
+    /// NUMA nodes to show, such as 0,1 or ALL
+    @cli.Command(short: "N", value_name: "LIST") pub node_list: Option<str>,
+    /// Show which core, socket and node each processor is on
+    @cli.Command(short: "T") pub topology: bool,
+    /// Everything: -n -u -I ALL -P ALL
+    @cli.Command(short: "A") pub all: bool,
+    /// Decimal places: 0, 1 or 2
+    @cli.Command(value_name: "N") pub dec: Option<u64>,
+    /// Output format: JSON
+    @cli.Command(short: "o", value_name: "FORMAT") pub output: Option<str>,
+    /// Print JSON, same as -o JSON
+    pub json: bool,
+    /// Seconds between reports, and how many to make
+    @cli.Command(positional: true, value_name: "INTERVAL|COUNT") pub rest: Vec<str>,
+}
+
+/// Which rows to show: single ones by number, and the one for all together.
+pub struct Picked { pub ids: Vec<u64>, pub together: bool }
+
+/// Reads a `-P` or `-N` list. `None` when it is not one.
+pub fn picked(list: Option<str>, every: [u64]) -> Option<Picked> {
+    let .Some(text) = list else { return .Some(Picked { ids: [], together: true }) }
+    if text == "ALL" { return .Some(Picked { ids: every.to_vec(), together: true }) }
+    let (ids, together): (Vec<u64>, bool) = number_list(text)?
+    let known: Vec<u64> = every.to_vec()
+    for id in ids { if !known.contains(id) { return .None } }
+    .Some(Picked { ids, together })
+}
+
+/// A table of interrupt counts: one column per processor in `cpus`, one row per name.
+pub struct IrqTable { pub cpus: Vec<u64>, pub rows: Vec<(str, Vec<u64>)> }
+
+/// `/proc/interrupts` or `/proc/softirqs`. Rows without a count for every processor, such as
+/// `ERR`, are for the whole machine and are left out.
+pub fn parse_irqs(text: str) -> IrqTable {
+    let out: IrqTable = IrqTable { cpus: [], rows: [] }
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() == 0 { continue }
+        if out.cpus.len() == 0 {
+            for c in w { if c.starts_with("CPU") { if num(c[3..]) is .Some(id) { out.cpus.push(id) } } }
+            continue
+        }
+        if !w[0].ends_with(":") || w.len() < out.cpus.len() + 1 { continue }
+        let counts: Vec<u64> = []
+        for i in 0..out.cpus.len() { if num(w[i + 1]) is .Some(n) { counts.push(n) } }
+        if counts.len() == out.cpus.len() { out.rows.push((w[0][0..w[0].len() - 1].clone(), counts)) }
+    }
+    out
+}
+
+/// The machine's total interrupt count, first on the `intr` line of `/proc/stat`.
+pub fn parse_intr(text: str) -> Option<u64> {
+    for line in text.lines() { if line.starts_with("intr ") { return num_at(words(line), 1) } }
+    .None
+}
+
+/// Where a processor sits. `None` is not known.
+@derive(Copy)
+pub struct Place { pub core: Option<u64> = .None, pub socket: Option<u64> = .None, pub node: Option<u64> = .None }
+
+pub struct CpuReading { pub cpus: Vec<CpuTime>, pub intr: Option<u64>, pub hard: IrqTable, pub soft: IrqTable, pub taken_ns: u64, pub clock: str }
+
+priv fn read_cpu(interrupts: bool) -> CpuReading needs { std.sys.Fs, std.sys.Clock, Probe } {
+    let text: str = cpu_text()
+    let taken_ns: u64 = std.sys.Clock.now()
+    CpuReading {
+        cpus: parse_cpu_times(text), intr: parse_intr(text), taken_ns, clock: host_now().clock,
+        hard: parse_irqs(if interrupts { read_file("/proc/interrupts") ?? "" } else { "" }), soft: parse_irqs(if interrupts { read_file("/proc/softirqs") ?? "" } else { "" }),
+    }
+}
+
+/// The processors of each NUMA node, from `/sys/devices/system/node`.
+priv fn read_nodes() -> Vec<(u64, Vec<u64>)> needs { std.sys.Fs } {
+    let out: Vec<(u64, Vec<u64>)> = []
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/sys/devices/system/node")
+    let .Some(entries) = listed else { return out }
+    for e in entries {
+        if !e.name.starts_with("node") { continue }
+        let .Some(id) = num(e.name[4..]) else { continue }
+        let text: str = read_file("/sys/devices/system/node/${e.name}/cpulist") ?? ""
+        out.push((id, match number_list(text.trim()) { .Some(l) => l.0.clone(), .None => [] }))
+    }
+    out.sort_by(|a: (u64, Vec<u64>), b: (u64, Vec<u64>)| -> Ordering { a.0.cmp(b.0) })
+    out
+}
+
+priv fn place_of(cpu: u64, nodes: [(u64, Vec<u64>)]) -> Place needs { std.sys.Fs } {
+    let dir: str = "/sys/devices/system/cpu/cpu$cpu/topology"
+    Place {
+        core: num((read_file("$dir/core_id") ?? "").trim()), socket: num((read_file("$dir/physical_package_id") ?? "").trim()),
+        node: for n in nodes { if n.1.contains(cpu) { break .Some(n.0) } } else { .None },
+    }
+}
+
+pub fn use_items(ticks: [Option<u64>]) -> Vec<Item> {
+    let s: Vec<Option<f64>> = cpu_shares(ticks)
+    let out: Vec<Item> = []
+    for i in 0..CPU_HEADS.len { out.push(item(CPU_HEADS[i], 8, .Num { v: s[i] })) }
+    out
+}
+
+/// One processor's interrupts a second, by name.
+pub fn irq_items(before: Option<IrqTable>, now: IrqTable, cpu: u64, secs: f64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let at: Option<u64> = for i in 0..now.cpus.len() { if now.cpus[i] == cpu { break .Some(i) } } else { .None }
+    let .Some(k) = at else { return out }
+    for row in now.rows {
+        let old: Option<u64> = match before {
+            .None => .Some(0),
+            .Some(t) => irq_count(t, row.0, cpu),
+        }
+        let head: str = "${row.0}/s"
+        out.push(item(head, std.num.max<u64>(11, head.len() + 1), .Num { v: per(grown(old, .Some(row.1[k])), secs) }))
+    }
+    out
+}
+
+/// A row that was not there before had not counted anything.
+priv fn irq_count(t: IrqTable, name: str, cpu: u64) -> Option<u64> {
+    for i in 0..t.cpus.len() {
+        if t.cpus[i] != cpu { continue }
+        for row in t.rows { if row.0 == name { return .Some(row.1[i]) } }
+    }
+    .Some(0)
+}
+
+/// All of one processor's hardware interrupts. `None` where the system lists none.
+pub fn irq_total(t: IrqTable, cpu: u64) -> Option<u64> {
+    if t.rows.len() == 0 { return .None }
+    for i in 0..t.cpus.len() {
+        if t.cpus[i] != cpu { continue }
+        let sum: u64 = 0
+        for row in t.rows { sum = std.u64.saturating_add(sum, row.1[i]) }
+        return .Some(sum)
+    }
+    .None
+}
+
+/// What one report holds.
+pub struct CpuView {
+    pub usage: bool,
+    pub cpus: Picked,
+    pub nodes: Option<Picked>,
+    pub node_cpus: Vec<(u64, Vec<u64>)>,
+    pub places: Option<Vec<(u64, Place)>>,
+    pub sum: bool,
+    pub hard: bool,
+    pub soft: bool,
+}
+
+/// A table: what its rows are, and each row's name and figures.
+pub struct CpuTable { pub key: str, pub kind: str, pub label: str, pub rows: Vec<(str, Vec<Item>)> }
+
+/// Every table asked for, from the growth between two readings or since the start.
+pub fn cpu_tables(before: Option<CpuReading>, now: CpuReading, secs: f64, v: CpuView) -> Vec<CpuTable> {
+    let out: Vec<CpuTable> = []
+    let each: Vec<CpuSpent> = match before { .Some(b) => spent_each(b.cpus, now.cpus), .None => spent_each([], now.cpus) }
+    if v.usage {
+        let t: CpuTable = CpuTable { key: "cpu-load", kind: "cpu", label: "CPU", rows: [] }
+        if v.cpus.together { t.rows.push(("all", with_place(v.places, .None, use_items(spent_sum(each, .None))))) }
+        for c in each { if v.cpus.ids.contains(c.id) { t.rows.push(("${c.id}", with_place(v.places, .Some(c.id), use_items(c.ticks)))) } }
+        out.push(t)
+    }
+    if v.nodes is .Some(pick) {
+        let t: CpuTable = CpuTable { key: "node-load", kind: "node", label: "NODE", rows: [] }
+        if pick.together { t.rows.push(("all", use_items(spent_sum(each, .None)))) }
+        for n in v.node_cpus { if pick.ids.contains(n.0) { t.rows.push(("${n.0}", use_items(spent_sum(each, .Some(n.1.clone()))))) } }
+        out.push(t)
+    }
+    if v.sum {
+        let t: CpuTable = CpuTable { key: "sum-interrupts", kind: "cpu", label: "CPU", rows: [] }
+        let old: Option<u64> = match before { .Some(b) => b.intr, .None => .Some(0) }
+        if v.cpus.together { t.rows.push(("all", [item("intr/s", 10, .Num { v: per(grown(old, now.intr), secs) })])) }
+        for id in v.cpus.ids {
+            let was: Option<u64> = match before { .Some(b) => irq_total(b.hard, id), .None => .Some(0) }
+            t.rows.push(("$id", [item("intr/s", 10, .Num { v: per(grown(was, irq_total(now.hard, id)), secs) })]))
+        }
+        out.push(t)
+    }
+    for soft in [false, true] {
+        if !(if soft { v.soft } else { v.hard }) { continue }
+        let t: CpuTable = CpuTable { key: if soft { "soft-interrupts" } else { "individual-interrupts" }, kind: "cpu", label: "CPU", rows: [] }
+        for id in v.cpus.ids {
+            let old: Option<IrqTable> = match before { .Some(b) => .Some(if soft { b.soft.clone() } else { b.hard.clone() }), .None => .None }
+            t.rows.push(("$id", irq_items(old, if soft { now.soft } else { now.hard }, id, secs)))
+        }
+        out.push(t)
+    }
+    out
+}
+
+/// Puts the core, socket and node before the other figures when they were asked for.
+priv fn with_place(places: Option<Vec<(u64, Place)>>, cpu: Option<u64>, move items: Vec<Item>) -> Vec<Item> {
+    let .Some(all) = places else { return items }
+    let at: Place = Place {}
+    if cpu is .Some(id) { for p in all { if p.0 == id { at = p.1 } } }
+    let out: Vec<Item> = []
+    for f in [("CORE", at.core), ("SOCK", at.socket), ("NODE", at.node)] {
+        out.push(item(f.0, 5, match (cpu, f.1) { (.None, _) => .Word { s: "" }, (_, n) => .Count { v: n } }))
+    }
+    for it in items { out.push(it.clone()) }
+    out
+}
+
+/// Tables as text. `from` and `to` are the times the headings and the rows carry.
+pub fn render_cpu(tables: [CpuTable], from: str, to: str, headings: bool, st: Style) -> str {
+    let out: str = ""
+    for t in tables {
+        if headings {
+            out.push("\n${pad(from, 11, false)}${pad(t.label, 5, true)}")
+            if t.rows.len() > 0 { out.push(heads(t.rows[0].1)) }
+            out.push("\n")
+        }
+        for r in t.rows { out.push("${pad(to, 11, false)}${pad(r.0, 5, true)}${cells(r.1, st)}\n") }
+    }
+    out
+}
+
+pub fn cpu_json(tables: [CpuTable], clock: str, dec: u64) -> Vec<str> {
+    let parts: Vec<str> = ["\"timestamp\": ${json_str(clock)}"]
+    for t in tables {
+        let rows: Vec<str> = []
+        for r in t.rows {
+            let figures: Vec<str> = []
+            if t.key == "individual-interrupts" || t.key == "soft-interrupts" {
+                for it in r.1 { figures.push("{\"name\": ${json_str(it.head[0..it.head.len() - 2])}, \"value\": ${it.cell.json(dec)}}") }
+                rows.push("{\"cpu\": ${json_str(r.0)}, \"intr\": [${joined(figures, ", ")}]}")
+                continue
+            }
+            for it in r.1 {
+                let key: str = if it.head == "intr/s" { "intr" } else if it.width == 5 { it.head.lower() } else { json_key(it.head) }
+                let value: str = match it.cell { .Word { .. } => "null", _ => it.cell.json(dec) }
+                figures.push("${json_str(key)}: $value")
+            }
+            rows.push("{${json_str(t.kind)}: ${json_str(r.0)}, ${joined(figures, ", ")}}")
+        }
+        parts.push(json_rows(t.key, rows))
+    }
+    parts
+}
+
+/// How many one-row reports a terminal shows between repeated headings.
+priv const HEADINGS_EVERY: u64 = 20
+
+pub fn run_cpu(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Probe } {
+    let c: CpuCli = try { cli.parse_versioned<CpuCli>("$name cpu", "", args.to_vec())? } catch { u => return explain(u) }
+    let .Some(t) = timing_of(c.rest) else { return wrong_usage("$name cpu", TIMING_HELP) }
+    let .Some(asked) = is_json(c.output) else { return wrong_usage("$name cpu", "-o takes JSON") }
+    if (c.dec ?? 2) > 2 { return wrong_usage("$name cpu", "--dec takes 0, 1 or 2") }
+    let (sum, hard, soft): (bool, bool, bool) = (c.all, c.all, c.all)
+    if c.interrupts is .Some(kinds) {
+        for k in kinds.split(",") {
+            match k {
+                "SUM" => sum = true, "CPU" => hard = true, "SCPU" => soft = true,
+                "ALL" => { sum = true; hard = true; soft = true },
+                _ => return wrong_usage("$name cpu", "-I takes SUM, CPU, SCPU or ALL"),
+            }
+        }
+    }
+    let interrupts: bool = sum || hard || soft
+    let last: CpuReading = read_cpu(interrupts)
+    if last.cpus.len() == 0 { std.sys.Stdio.eprintln("$name cpu: cannot read the processor counters"); return 1 }
+    let every: Vec<u64> = []
+    for p in last.cpus { every.push(p.id) }
+    let list: Option<str> = match c.processors { .Some(l) => .Some(l.clone()), .None => if c.all { .Some("ALL") } else { .None } }
+    let .Some(cpus) = picked(list, every) else { return wrong_usage("$name cpu", "-P takes processor numbers from this machine, such as 0,2-4, or ALL") }
+    // Counts by name exist for single processors only, so without a list show them all.
+    if (hard || soft) && list is .None { cpus.ids = every.clone() }
+    let node_cpus: Vec<(u64, Vec<u64>)> = read_nodes()
+    let node_ids: Vec<u64> = []
+    for n in node_cpus { node_ids.push(n.0) }
+    let nodes: Option<Picked> = .None
+    let by_node: bool = c.nodes || c.node_list is .Some(_) || c.all
+    if by_node && node_ids.len() > 0 {
+        let wanted: Option<str> = match c.node_list { .Some(l) => .Some(l.clone()), .None => if c.all { .Some("ALL") } else { .None } }
+        let .Some(p) = picked(wanted, node_ids) else { return wrong_usage("$name cpu", "-N takes node numbers from this machine, such as 0,1, or ALL") }
+        nodes = .Some(p)
+    } else if by_node && !c.all { std.sys.Stdio.eprintln("$name cpu: this system reports no NUMA nodes") }
+    if interrupts && last.intr is .None { std.sys.Stdio.eprintln("$name cpu: this system does not count interrupts") }
+    let places: Option<Vec<(u64, Place)>> = .None
+    if c.topology {
+        let all: Vec<(u64, Place)> = []
+        for id in every { all.push((id, place_of(id, node_cpus))) }
+        places = .Some(all)
+    }
+    let v: CpuView = CpuView {
+        usage: c.usage || c.all || c.processors is .Some(_) && !interrupts || (!interrupts && nodes is .None), cpus, nodes, node_cpus, places, sum, hard, soft,
+    }
+    let st: Style = Style { dec: c.dec ?? 2 }
+    let json: bool = asked || c.json
+    let h: Host = host_now()
+    if send(if json { json_open(h, every.len()) } else { banner(h, every.len()) }) is .Some(code) { return code }
+    let pace: Pace = Pace.begin(t, t.count)
+    if t.interval == 0 {
+        let tables: Vec<CpuTable> = cpu_tables(.None, last, seconds(h.uptime_ns), v)
+        return emit(if json { "${json_reading(cpu_json(tables, last.clock, st.dec), true)}$JSON_CLOSE" } else { render_cpu(tables, last.clock, last.clock, true, st) })
+    }
+    let origin: CpuReading = last.clone()
+    let again: bool = std.sys.Stdio.is_tty(1)
+    loop (done: u64 = 0) {
+        if !pace.wait() {
+            if json { break emit(JSON_CLOSE) }
+            if done == 0 { break 0 }
+            let secs: f64 = seconds(std.u64.saturating_sub(last.taken_ns, origin.taken_ns))
+            let whole: Vec<CpuTable> = cpu_tables(.Some(origin), last, secs, v)
+            break emit(render_cpu(whole, "Average:", "Average:", long(whole), st))
+        }
+        let now: CpuReading = read_cpu(interrupts)
+        let secs: f64 = seconds(std.u64.saturating_sub(now.taken_ns, last.taken_ns))
+        let from: str = last.clock.clone()
+        let tables: Vec<CpuTable> = cpu_tables(.Some(last), now, secs, v)
+        let headings: bool = done == 0 || long(tables) || (again && done % HEADINGS_EVERY == 0)
+        if send(if json { json_reading(cpu_json(tables, now.clock, st.dec), done == 0) } else { render_cpu(tables, from, now.clock, headings, st) }) is .Some(code) { break code }
+        last = now
+        continue(done + 1)
+    }
+}
+
+/// Whether a report is more than one line, and so needs its headings every time.
+priv fn long(tables: [CpuTable]) -> bool { tables.len() > 1 || (tables.len() == 1 && tables[0].rows.len() > 1) }

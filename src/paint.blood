@@ -1,0 +1,646 @@
+/// Draws a `Screen`. The top holds one line per subject, then the tabs, the chosen tab's body and a
+/// footer with the keys. Short or narrow windows drop the least needed parts first.
+namespace bldstat
+
+/// The lines above the tabs.
+@derive(Copy, std.Eq, std.Show)
+priv enum Head { Cores { row: u64 }, AllCores, Info, Memory, Disk, Io, Net, Pressure, Container, Hardware }
+
+priv const SIDE: u64 = 36
+priv const SIDE_FROM: u64 = 96
+priv const CORE_CELL: u64 = 18
+
+/// How many columns of processor meters fit, and how many rows they take.
+priv fn core_grid(s: Screen) -> (u64, u64) {
+    let n: u64 = s.rates.cores.len()
+    let room: u64 = std.u64.saturating_sub(s.width, 2 + (if s.width >= SIDE_FROM { SIDE } else { 0 }))
+    let most: u64 = std.num.max<u64>(room / CORE_CELL, 1)
+    let cols: u64 = std.num.clamp<u64>(div_up(n, 4), 1, most)
+    (cols, div_up(n, cols))
+}
+
+priv fn head_lines(s: Screen) -> Vec<Head> {
+    let out: Vec<Head> = []
+    let (_, rows) = core_grid(s)
+    // One line for the machine is clearer than a wall of meters.
+    if rows == 0 || rows > 6 || rows * 3 > s.height { out.push(.AllCores) } else { for row in 0..rows { out.push(.Cores { row }) } }
+    if s.width < SIDE_FROM || out.len() < 2 { out.push(.Info) }
+    out.push(.Memory)
+    if s.limits.memory is .Some(_) || s.limits.cpu_hundredths is .Some(_) { out.push(.Container) }
+    if s.volumes.len() > 0 { out.push(.Disk) }
+    if s.rates.disks.len() > 0 { out.push(.Io) }
+    if s.rates.nets.len() > 0 { out.push(.Net) }
+    if s.hardware.gpus.len() + s.hardware.batteries.len() > 0 { out.push(.Hardware) }
+    if s.pressure.cpu is .Some(_) || s.pressure.memory is .Some(_) || s.pressure.io is .Some(_) { out.push(.Pressure) }
+    // Tabs, column names, footer, and at least five lines of body.
+    for least in [Head.Pressure, .Hardware, .Io, .Disk, .Container, .Info, .Net] {
+        if out.len() + 8 <= s.height { break }
+        let kept: Vec<Head> = []
+        for h in out { if h != least { kept.push(h) } }
+        out = kept
+    }
+    out
+}
+
+pub fn header_height(s: Screen) -> u64 { head_lines(s).len() }
+
+pub fn Tab.title(t: Tab) -> str { match t { .Processes => "Processes", .Disks => "Disks", .Network => "Network", .System => "System" } }
+
+/// Where a tab's name sits on its line: first column and width.
+pub fn tab_span(t: Tab) -> (u64, u64) {
+    let x: u64 = 1
+    for other in TABS {
+        let w: u64 = other.title().len() + 2
+        if other == t { return (x, w) }
+        x += w + 1
+    }
+    (x, 0)
+}
+
+/// Writes `text` at `x`, cut at `end`. Answers the column after it.
+priv fn put(mut g: terminal.Grid, x: u64, y: u64, end: u64, text: str, style: terminal.Style) -> u64 {
+    if x >= end || y >= g.rows { return x }
+    terminal.put_str_clipped(mut g, x, y, end - x, text, style)
+}
+
+priv fn put_right(mut g: terminal.Grid, x: u64, y: u64, w: u64, text: str, style: terminal.Style) {
+    let sw: u64 = text.str_width()
+    let _ = put(mut g, if sw < w { x + w - sw } else { x }, y, x + w, text, style)
+}
+
+/// A meter `w` cells wide: a bar for `tenths`, with `text` at its right end.
+priv fn meter(mut g: terminal.Grid, p: Palette, x: u64, y: u64, w: u64, tenths: u64, text: str) { meter_in(mut g, p, x, y, w, tenths, text, heat(p, tenths)) }
+
+priv fn meter_in(mut g: terminal.Grid, p: Palette, x: u64, y: u64, w: u64, tenths: u64, text: str, color: terminal.Color) {
+    if w < 4 { return }
+    let inner: u64 = w - 2
+    let frame: terminal.Style = ink(p.muted, plain())
+    let _ = put(mut g, x, y, x + 1, "[", frame)
+    let fill: u64 = (std.num.min<u64>(tenths, 1000) * inner + 500) / 1000
+    for i in 0..fill { terminal.put_char(mut g, x + 1 + i, y, std.text.Char('|'), ink(color, plain())) }
+    if text.str_width() <= inner { put_right(mut g, x + 1, y, inner, text, ink_bold(p.strong, plain())) }
+    let _ = put(mut g, x + w - 1, y, x + w, "]", frame)
+}
+
+priv fn share_str(t: Option<u64>) -> str { match t { .Some(v) => "${tenths_str(v)}%", .None => "-" } }
+
+/// The memory the top line shows, and whether it is a container's.
+pub fn shown_memory(s: Screen) -> (Option<Memory>, bool) {
+    if !s.show_host { if s.limits.memory is .Some(own) { return (.Some(own.clone()), true) } }
+    (match s.memory { .Some(m) => .Some(m.clone()), .None => .None }, false)
+}
+
+priv const SPARK: str = "▁▂▃▄▅▆▇█"
+
+/// The newest `w` values as bars scaled to the largest of them.
+pub fn spark(past: [u64], w: u64) -> str {
+    let from: u64 = std.u64.saturating_sub(past.len(), w)
+    let top: u64 = 1
+    for i in from..past.len() { top = std.num.max<u64>(top, past[i]) }
+    let out: str = ""
+    for _ in past.len()..w { out.push(" ") }
+    for i in from..past.len() {
+        let level: u64 = std.num.min<u64>(procs.tenths_of(past[i], top) * 7 / 1000, 7)
+        out.push(SPARK[level * 3..level * 3 + 3])
+    }
+    out
+}
+
+/// A filled graph `h` lines tall, top line first.
+pub fn graph(past: [u64], w: u64, h: u64) -> Vec<str> {
+    let from: u64 = std.u64.saturating_sub(past.len(), w)
+    let top: u64 = 1
+    for i in from..past.len() { top = std.num.max<u64>(top, past[i]) }
+    let out: Vec<str> = []
+    for line in 0..h {
+        let floor: u64 = (h - 1 - line) * 8
+        let text: str = ""
+        for _ in past.len()..w { text.push(" ") }
+        for i in from..past.len() {
+            let eighths: u64 = (procs.tenths_of(past[i], top) * h * 8 + 999) / 1000
+            let here: u64 = std.num.min<u64>(std.u64.saturating_sub(eighths, floor), 8)
+            text.push(if here == 0 { " " } else { SPARK[(here - 1) * 3..(here - 1) * 3 + 3] })
+        }
+        out.push(text)
+    }
+    out
+}
+
+priv fn load_str(s: Screen) -> str {
+    match s.load { .Some(l) => "${hundredths_str(l.0)} ${hundredths_str(l.1)} ${hundredths_str(l.2)}", .None => "-" }
+}
+
+priv fn task_counts(s: Screen) -> (u64, u64, u64) {
+    let (tasks, threads, running): (u64, u64, u64) = (0, 0, 0)
+    for r in s.rows {
+        if r.kind is .Thread { continue }
+        tasks += 1
+        threads += r.threads.to_u64()
+        if r.state is .Running { running += 1 }
+    }
+    (tasks, threads, running)
+}
+
+/// Label and value pairs along one line, as many as fit whole.
+priv fn pairs(mut g: terminal.Grid, p: Palette, from: u64, y: u64, end: u64, list: [(str, str)]) {
+    let x: u64 = from
+    for kv in list {
+        let need: u64 = kv.0.str_width() + 1 + kv.1.str_width()
+        if x > from && x + need > end { break }
+        x = put(mut g, x, y, end, kv.0, ink_dim(p, plain())) + 1
+        x = put(mut g, x, y, end, kv.1, ink(p.text, plain())) + 3
+    }
+}
+
+priv fn paint_head(mut g: terminal.Grid, s: Screen, h: Head, y: u64) {
+    let p: Palette = s.pal
+    let w: u64 = g.cols
+    let end: u64 = w - 1
+    let name = ink_bold(p.accent, plain())
+    let text = ink(p.text, plain())
+    let dim = ink_dim(p, plain())
+    match h {
+        .Cores { row } => {
+            let (cols, rows) = core_grid(s)
+            let room: u64 = end - 1 - (if w >= SIDE_FROM && rows >= 2 { SIDE } else { 0 })
+            let cell_w: u64 = room / cols
+            for c in 0..cols {
+                let i: u64 = c * rows + row
+                if i >= s.rates.cores.len() { break }
+                let x: u64 = 1 + c * cell_w
+                put_right(mut g, x, y, 3, "$i", name)
+                meter(mut g, p, x + 3, y, cell_w - 4, s.rates.cores[i] ?? 0, share_str(s.rates.cores[i]))
+            }
+            if w >= SIDE_FROM && rows >= 2 {
+                let x: u64 = end - SIDE + 2
+                let (tasks, threads, running) = task_counts(s)
+                match row {
+                    0 => pairs(mut g, p, x, y, end, [("Load", load_str(s)), ("Up", uptime_str(s.uptime))]),
+                    1 => pairs(mut g, p, x, y, end, [("Tasks", "$tasks"), ("Running", "$running"), ("Threads", "$threads")]),
+                    _ => (),
+                }
+            }
+        },
+        .AllCores => {
+            let _ = put(mut g, 1, y, end, "CPU", name)
+            let note: str = "${s.rates.cores.len()} cores"
+            meter(mut g, p, 5, y, std.u64.saturating_sub(end, 7 + note.len()), s.rates.cpu ?? 0, share_str(s.rates.cpu))
+            put_right(mut g, 1, y, end - 1, note, dim)
+        },
+        .Info => {
+            let (tasks, _, running) = task_counts(s)
+            pairs(mut g, p, 1, y, end, [("Load", load_str(s)), ("Up", uptime_str(s.uptime)), ("Tasks", "$tasks"), ("Running", "$running")])
+        },
+        .Memory => {
+            let (found, own) = shown_memory(s)
+            let _ = put(mut g, 1, y, end, if own { "Box" } else { "Mem" }, name)
+            let .Some(m) = found else { let _ = put(mut g, 5, y, end, "-", dim); return }
+            let half: u64 = (end - 1) * 3 / 5
+            meter(mut g, p, 5, y, half - 5, procs.tenths_of(m.used, m.total), "${bytes_str(m.used)}/${bytes_str(m.total)}")
+            let _ = put(mut g, half + 2, y, end, "Swp", name)
+            meter(mut g, p, half + 6, y, end - half - 6, procs.tenths_of(m.swap_used(), m.swap_total), "${bytes_str(m.swap_used())}/${bytes_str(m.swap_total)}")
+        },
+        .Container => {
+            let x: u64 = put(mut g, 1, y, end, "Container limits", name) + 2
+            let parts: Vec<(str, str)> = []
+            if s.limits.memory is .Some(m) { parts.push(("memory", bytes_str(m.total))) }
+            if s.limits.cpu_hundredths is .Some(c) { parts.push(("cpu", "${hundredths_str(c)} cores")) }
+            if s.limits.memory is .Some(_) { parts.push(("c", if s.show_host { "show the container's memory" } else { "show the host's memory" })) }
+            pairs(mut g, p, x, y, end, parts)
+        },
+        .Disk => {
+            let x: u64 = put(mut g, 1, y, end, "Disk", name) + 1
+            let list: Vec<(str, u64)> = headline(s.volumes)
+            let show: u64 = std.num.min<u64>(list.len(), std.num.max<u64>((end - x) / 42, 1))
+            if show == 0 { return }
+            let each: u64 = (end - x) / show
+            for k in 0..show {
+                let v: Volume = s.volumes[list[k].1]
+                let at: u64 = x + k * each
+                let label: str = ui.tokens.fit(terminal.sanitize_visible(list[k].0), 12, ui.tokens.Cut.Left)
+                let after: u64 = put(mut g, at, y, end, label, text) + 1
+                let note: str = v.trouble() ?? "${bytes_str(v.row.avail ?? 0)} free"
+                let bar: u64 = std.u64.saturating_sub(at + each, after + note.len() + 3)
+                let used: Option<u64> = v.row.percent()
+                meter(mut g, p, after, y, bar, (used ?? 0) * 10, match used { .Some(u) => "$u%", .None => "-" })
+                let _ = put(mut g, after + bar + 1, y, end, note, if v.stale { ink(heat(p, 1000), plain()) } else { dim })
+            }
+        },
+        .Io => {
+            let _ = put(mut g, 1, y, end, "I/O", name)
+            let best: u64 = 0
+            for i in 0..s.rates.disks.len() {
+                if disk_speed(s.rates.disks[i]) > disk_speed(s.rates.disks[best]) { best = i }
+            }
+            let d: DiskRate = s.rates.disks[best]
+            let x: u64 = put(mut g, 6, y, end, terminal.sanitize_visible(d.name), text) + 2
+            let parts: Vec<(str, str)> = [("read", speed_str(d.read, false)), ("write", speed_str(d.write, false))]
+            if d.busy_tenths is .Some(b) { parts.push(("busy", "${tenths_str(b)}%")) }
+            pairs(mut g, p, x, y, end, parts)
+        },
+        .Net => {
+            let _ = put(mut g, 1, y, end, "Net", name)
+            let .Some(i) = s.iface() else { return }
+            let n: NetRate = s.rates.nets[i]
+            let x: u64 = put(mut g, 6, y, end, terminal.sanitize_visible(n.name), text) + 2
+            let parts: Vec<(str, str)> = [
+                ("down", "${pad(speed_str(n.rx, s.bits), 7, true)} ${spark(s.rx_past, 8)}"), ("up", "${pad(speed_str(n.tx, s.bits), 7, true)} ${spark(s.tx_past, 8)}"),
+                ("since boot", "${bytes_str(n.rx_total)} down, ${bytes_str(n.tx_total)} up"),
+            ]
+            pairs(mut g, p, x, y, end, parts)
+        },
+        .Hardware => {
+            // The busiest card and the first battery; the System tab lists them all.
+            let (gpus, batteries): (u64, u64) = (s.hardware.gpus.len(), s.hardware.batteries.len())
+            let split: u64 = if gpus > 0 && batteries > 0 { (end - 1) * 3 / 5 } else { end }
+            if gpus > 0 {
+                let best: u64 = 0
+                for i in 0..gpus { if (s.hardware.gpus[i].busy_percent ?? 0) > (s.hardware.gpus[best].busy_percent ?? 0) { best = i } }
+                let card: Gpu = s.hardware.gpus[best].clone()
+                let _ = put(mut g, 1, y, end, "GPU", name)
+                let after: u64 = put(mut g, 5, y, split, ui.tokens.fit(terminal.sanitize_visible(card.name), 16, ui.tokens.Cut.Right), text) + 1
+                let note: str = card.note()
+                let room: u64 = std.u64.saturating_sub(split, after)
+                // The note gives way before the meter does.
+                let bar: u64 = if room >= note.len() + 12 { room - note.len() - 2 } else { std.u64.saturating_sub(room, 1) }
+                meter(mut g, p, after, y, bar, (card.busy_percent ?? 0) * 10, match card.busy_percent { .Some(b) => "$b%", .None => "-" })
+                if bar + 2 + note.len() <= room { let _ = put(mut g, after + bar + 1, y, split, note, dim) }
+            }
+            if batteries > 0 {
+                let b: Battery = s.hardware.batteries[0]
+                let from: u64 = if gpus > 0 { split + 2 } else { 1 }
+                let _ = put(mut g, from, y, end, "Bat", name)
+                let room: u64 = std.u64.saturating_sub(end, from + 4)
+                let note: str = b.note()
+                let bar: u64 = if room >= note.len() + 12 { room - note.len() - 1 } else { room }
+                // A battery is alarming when it is low rather than high.
+                meter_in(mut g, p, from + 4, y, bar, b.percent * 10, "${b.percent}%", heat(p, if b.percent <= 20 && b.state == .Discharging { 1000 } else { 0 }))
+                if bar < room { put_right(mut g, from + 4, y, room, note, dim) }
+            }
+        },
+        .Pressure => {
+            let x: u64 = put(mut g, 1, y, end, "Pressure", name) + 2
+            pairs(mut g, p, x, y, end, [("cpu", pressure_str(s.pressure.cpu)), ("memory", pressure_str(s.pressure.memory)), ("io", pressure_str(s.pressure.io))])
+        },
+    }
+}
+
+priv fn disk_speed(d: DiskRate) -> u64 { std.u64.saturating_add(d.read ?? 0, d.write ?? 0) }
+
+priv fn pressure_str(v: Option<u64>) -> str { match v { .Some(n) => "${hundredths_str(n)}%", .None => "-" } }
+
+priv fn paint_tabs(mut g: terminal.Grid, s: Screen, y: u64) {
+    let p: Palette = s.pal
+    for t in TABS {
+        let (x, _) = tab_span(t)
+        let _ = put(mut g, x, y, g.cols, " ${t.title()} ", if t == s.tab { ink_bold(p.strong, ground_of(p, true)) } else { ink(p.muted, plain()) })
+    }
+}
+
+// ── processes ──
+
+@derive(Copy, std.Eq, std.Show)
+priv enum Col { Pid, User, Pri, Nice, Virt, Res, State, Cpu, Mem, Read, Write, Time, Command }
+
+priv fn col_width(c: Col) -> u64 {
+    match c { .Pid => 7, .User => 9, .Pri | .Nice => 3, .Virt | .Res | .Cpu | .Mem => 5, .State => 1, .Read | .Write => 7, .Time => 9, .Command => 0 }
+}
+
+/// The columns a window `w` cells wide has room for.
+priv fn cols_for(w: u64) -> Vec<Col> {
+    let out: Vec<Col> = [.Pid]
+    if w >= 56 { out.push(.User) }
+    if w >= 92 { out.push(.Pri) }
+    if w >= 72 { out.push(.Nice) }
+    if w >= 92 { out.push(.Virt) }
+    out.push(.Res)
+    if w >= 50 { out.push(.State) }
+    out.push(.Cpu)
+    if w >= 64 { out.push(.Mem) }
+    if w >= 110 { out.push(.Read); out.push(.Write) }
+    if w >= 80 { out.push(.Time) }
+    out.push(.Command)
+    out
+}
+
+priv fn col_title(c: Col) -> (str, Option<SortKey>) {
+    match c {
+        .Pid => ("PID", .Some(.Pid)), .User => ("USER", .Some(.User)), .Pri => ("PRI", .None), .Nice => ("NI", .Some(.Nice)), .Virt => ("VIRT", .Some(.Virt)),
+        .Res => ("RES", .None), .State => ("S", .None), .Cpu => ("CPU%", .Some(.Cpu)), .Mem => ("MEM%", .Some(.Mem)), .Read => ("READ/s", .Some(.Read)),
+        .Write => ("WRITE/s", .Some(.Write)), .Time => ("TIME+", .Some(.Time)), .Command => ("COMMAND", .Some(.Name)),
+    }
+}
+
+priv fn signed(v: Option<i64>) -> str { match v { .Some(n) => "$n", .None => "-" } }
+
+/// A process's figure for a column other than the command.
+priv fn col_text(c: Col, r: procs.Row) -> str {
+    match c {
+        .Pid => "${r.pid}", .User => ui.tokens.fit(terminal.sanitize_visible(r.user), 9, ui.tokens.Cut.Right),
+        .Pri => match r.priority { .Some(n) => if n <= -100 { "RT" } else { "$n" }, .None => "-" },
+        .Nice => signed(r.nice), .Virt => match r.virt { .Some(n) => bytes_str(n), .None => "-" },
+        .Res => if r.known { bytes_str(r.rss_bytes) } else { "-" }, .State => std.text.from_utf8_lossy([r.state.letter()]),
+        .Cpu => if !r.known { "-" } else if r.cpu_tenths >= 10000 { "${r.cpu_tenths / 10}" } else { tenths_str(r.cpu_tenths) },
+        .Mem => if r.known { tenths_str(r.mem_tenths) } else { "-" },
+        .Read => match r.read_rate { .Some(n) => bytes_str(n), .None => "-" }, .Write => match r.write_rate { .Some(n) => bytes_str(n), .None => "-" },
+        .Time => if r.known { cpu_time_str(r.cpu_ns) } else { "-" }, .Command => "",
+    }
+}
+
+priv fn col_style(c: Col, r: procs.Row, p: Palette, gr: Ground) -> terminal.Style {
+    match c {
+        .Cpu => if r.cpu_tenths == 0 { ink_dim(p, gr) } else { ink(heat(p, r.cpu_tenths), gr) },
+        .Mem => if r.mem_tenths == 0 { ink_dim(p, gr) } else { ink(heat(p, r.mem_tenths * 4), gr) },
+        .State => match r.state { .Running => ink_bold(heat(p, 0), gr), .DiskSleep => ink(heat(p, 500), gr), .Zombie | .Dead => ink(heat(p, 1000), gr), _ => ink_dim(p, gr) },
+        .Read => if (r.read_rate ?? 0) == 0 { ink_dim(p, gr) } else { ink(p.text, gr) },
+        .Write => if (r.write_rate ?? 0) == 0 { ink_dim(p, gr) } else { ink(p.text, gr) },
+        .Pid | .User | .Virt | .Time => ink(p.muted, gr),
+        _ => ink(p.text, gr),
+    }
+}
+
+/// The directory part of a program path, which is shown dimmer than its name.
+priv fn program_split(argv0: str) -> u64 {
+    if !argv0.starts_with("/") { return 0 }
+    loop (i: u64 = argv0.len()) { if i == 0 { break 0 }; if argv0.byte(i - 1) == '/' { break i }; continue(i - 1) }
+}
+
+priv fn paint_command(mut g: terminal.Grid, s: Screen, r: procs.Row, guide: str, from: u64, y: u64, gr: Ground) {
+    let p: Palette = s.pal
+    let end: u64 = g.cols
+    let x: u64 = put(mut g, from, y, end, guide, ink_dim(p, gr))
+    if r.args.len() == 0 || r.kind is .Thread { let _ = put(mut g, x, y, end, terminal.sanitize_visible(if r.kind is .Thread { r.name.clone() } else { command_of(r) }), ink_dim(p, gr)); return }
+    let whole: str = r.args[0].clone()
+    let cut: u64 = program_split(whole)
+    let dir: str = whole[0..cut].clone()
+    if s.home.len() > 1 && dir.starts_with("${s.home}/") { dir = "~${dir[s.home.len()..]}" }
+    // Keep the program's own name in view when its directory is long.
+    let shown: str = ui.tokens.fit(terminal.sanitize_visible(dir), 24, ui.tokens.Cut.Middle)
+    x = put(mut g, x, y, end, shown, ink_dim(p, gr))
+    x = put(mut g, x, y, end, terminal.sanitize_visible(whole[cut..]), ink(p.strong, gr))
+    for i in 1..r.args.len() {
+        if x + 1 >= end { break }
+        x = put(mut g, x + 1, y, end, terminal.sanitize_visible(r.args[i]), ink(p.muted, gr))
+    }
+}
+
+priv fn paint_processes(mut g: terminal.Grid, s: Screen, y: u64) {
+    let p: Palette = s.pal
+    let cols: Vec<Col> = cols_for(g.cols)
+    let x: u64 = 0
+    for c in cols {
+        let (title, key) = col_title(c)
+        let sorted: bool = key == .Some(s.view.sort)
+        let style = if sorted { ink_bold(p.accent, plain()) } else { ink_dim(p, plain()) }
+        let down: bool = s.view.sort.descending() != s.view.reverse
+        if c is .Command { let _ = put(mut g, x, y, g.cols, if sorted { "$title ${if down { "▼" } else { "▲" }}" } else { title }, style) }
+        else if c is .User | .State { let _ = put(mut g, x, y, x + col_width(c), title, style) }
+        else { put_right(mut g, x, y, col_width(c), title, style) }
+        x += col_width(c) + 1
+    }
+    for k in 0..s.page() {
+        let at: u64 = s.scroll + k
+        if at >= s.lines.len() { break }
+        let row: u64 = y + 1 + k
+        let r: procs.Row = s.rows[s.lines[at].row]
+        let gr: Ground = ground_of(p, at == s.cursor)
+        if at == s.cursor { terminal.clear_rect(mut g, terminal.rect(0, row, g.cols, 1), ink(p.text, gr)) }
+        let x: u64 = 0
+        for c in cols {
+            if c is .Command { paint_command(mut g, s, r, s.lines[at].guide, x, row, gr); break }
+            let cell: str = col_text(c, r)
+            if c is .User | .State { let _ = put(mut g, x, row, x + col_width(c), cell, col_style(c, r, p, gr)) }
+            else { put_right(mut g, x, row, col_width(c), cell, col_style(c, r, p, gr)) }
+            x += col_width(c) + 1
+        }
+    }
+    if s.lines.len() == 0 { let _ = put(mut g, 1, y + 2, g.cols, if s.rows.len() == 0 { "No processes to show" } else { "Nothing matches the filter" }, ink(p.muted, plain())) }
+}
+
+// ── the other tabs: lines of text, scrolled together ──
+
+priv struct Piece { x: u64, text: str, style: terminal.Style }
+
+/// A table as body lines, the first `left` columns aligned left. The first column shrinks when the
+/// window is too narrow for everything.
+priv fn table(p: Palette, width: u64, heads: [str], rows: [Vec<str>], left: u64) -> Vec<Vec<Piece>> {
+    let widths: Vec<u64> = []
+    for c in 0..heads.len() {
+        let w: u64 = heads[c].len()
+        for r in rows { w = std.num.max<u64>(w, r[c].str_width()) }
+        widths.push(w)
+    }
+    let total: u64 = 1
+    for w in widths { total += w + 2 }
+    if total > width { widths[0] = std.num.max<u64>(std.u64.saturating_sub(widths[0], total - width), 8) }
+    let out: Vec<Vec<Piece>> = []
+    for n in 0..rows.len() + 1 {
+        let line: Vec<Piece> = []
+        let x: u64 = 1
+        for c in 0..heads.len() {
+            let text: str = ui.tokens.fit(if n == 0 { heads[c].clone() } else { rows[n - 1][c].clone() }, widths[c], ui.tokens.Cut.Left)
+            line.push(Piece { x, text: pad(text, widths[c], c >= left), style: if n == 0 { ink_dim(p, plain()) } else { ink(if c == 0 { p.strong } else { p.text }, plain()) } })
+            x += widths[c] + 2
+        }
+        out.push(line)
+    }
+    out
+}
+
+priv fn title_line(p: Palette, text: str) -> Vec<Piece> { [Piece { x: 1, text: text.clone(), style: ink_bold(p.accent, plain()) }] }
+
+priv fn size_cell(v: Option<u64>) -> str { match v { .Some(n) => bytes_str(n), .None => "-" } }
+
+priv fn extend(mut out: Vec<Vec<Piece>>, move more: Vec<Vec<Piece>>) { for line in move more { out.push(line) } }
+
+priv fn disks_body(s: Screen) -> Vec<Vec<Piece>> {
+    let p: Palette = s.pal
+    let rows: Vec<Vec<str>> = []
+    for v in s.volumes {
+        let used: str = match v.row.percent() { .Some(n) => "$n%", .None => "-" }
+        rows.push([terminal.sanitize_visible(v.target), terminal.sanitize_visible(v.fstype), size_cell(v.row.size), size_cell(v.row.used), size_cell(v.row.avail), used, v.trouble() ?? ""])
+    }
+    let out: Vec<Vec<Piece>> = [title_line(p, "Filesystems")]
+    extend(mut out, table(p, s.width, ["MOUNTED ON", "TYPE", "SIZE", "USED", "FREE", "USE%", ""], rows, 2))
+    out.push([])
+    out.push(title_line(p, "Devices"))
+    let devices: Vec<Vec<str>> = []
+    for d in s.rates.disks { devices.push([terminal.sanitize_visible(d.name), speed_str(d.read, false), speed_str(d.write, false), share_str(d.busy_tenths)]) }
+    extend(mut out, table(p, s.width, ["DEVICE", "READ", "WRITE", "BUSY"], devices, 1))
+    out
+}
+
+priv fn largest(past: [u64], w: u64) -> u64 {
+    let top: u64 = 0
+    for i in std.u64.saturating_sub(past.len(), w)..past.len() { top = std.num.max<u64>(top, past[i]) }
+    top
+}
+
+/// One direction's heading and graph.
+priv fn traffic(s: Screen, title: str, now: Option<u64>, past: [u64], w: u64, color: terminal.Color) -> Vec<Vec<Piece>> {
+    let out: Vec<Vec<Piece>> = [title_line(s.pal, "$title  ${speed_str(now, s.bits)}   highest ${speed_str(.Some(largest(past, w)), s.bits)}")]
+    for line in graph(past, w, if s.height >= 34 { 4 } else { 2 }) { out.push([Piece { x: 1, text: line.clone(), style: ink(color, plain()) }]) }
+    out
+}
+
+priv fn network_body(s: Screen) -> Vec<Vec<Piece>> {
+    let p: Palette = s.pal
+    let out: Vec<Vec<Piece>> = []
+    let w: u64 = std.u64.saturating_sub(s.width, 2)
+    if s.iface() is .Some(i) {
+        let n: NetRate = s.rates.nets[i]
+        let name: str = terminal.sanitize_visible(n.name)
+        extend(mut out, traffic(s, "$name down", n.rx, s.rx_past, w, heat(p, 0)))
+        extend(mut out, traffic(s, "$name up", n.tx, s.tx_past, w, p.accent))
+        out.push([])
+    }
+    let rows: Vec<Vec<str>> = []
+    for n in s.rates.nets {
+        // Dozens of idle virtual interfaces would bury the real ones.
+        if !n.physical && n.rx_total == 0 && n.tx_total == 0 { continue }
+        rows.push([terminal.sanitize_visible(n.name), speed_str(n.rx, s.bits), speed_str(n.tx, s.bits), bytes_str(n.rx_total), bytes_str(n.tx_total), "${n.errors}", "${n.drops}"])
+    }
+    extend(mut out, table(p, s.width, ["INTERFACE", "DOWN", "UP", "RECEIVED", "SENT", "ERRORS", "DROPS"], rows, 1))
+    out.push([])
+    out.push([Piece { x: 1, text: "Received, sent, errors and drops count from when the machine started.", style: ink_dim(p, plain()) }])
+    out
+}
+
+priv fn system_body(s: Screen) -> Vec<Vec<Piece>> {
+    let p: Palette = s.pal
+    let out: Vec<Vec<Piece>> = []
+    let (tasks, threads, running) = task_counts(s)
+    let facts: Vec<(str, str)> = [
+        ("Uptime", uptime_str(s.uptime)), ("Load, 1, 5 and 15 minutes", load_str(s)), ("Processors", "${s.rates.cores.len()}, ${share_str(s.rates.cpu)} busy"),
+        ("Tasks", "$tasks, $running running, $threads threads"),
+    ]
+    if s.memory is .Some(m) {
+        facts.push(("Memory", bytes_str(m.total))); facts.push(("  used", bytes_str(m.used)))
+        facts.push((if m.estimated { "  available (estimate)" } else { "  available" }, bytes_str(m.available)))
+        facts.push(("  free", bytes_str(m.free))); facts.push(("  buffers", size_cell(m.buffers))); facts.push(("  cache", bytes_str(m.cache))); facts.push(("  shared", size_cell(m.shared)))
+        facts.push(("Swap", bytes_str(m.swap_total))); facts.push(("  used", bytes_str(m.swap_used())))
+    }
+    if s.limits.memory is .Some(m) { facts.push(("Container memory limit", bytes_str(m.total))); facts.push(("  used", bytes_str(m.used))) }
+    if s.limits.cpu_hundredths is .Some(c) { facts.push(("Container processor limit", "${hundredths_str(c)} cores")) }
+    for c in s.hardware.gpus { facts.push(("Graphics", terminal.sanitize_visible(c.name))); facts.push(("  busy", match c.busy_percent { .Some(n) => "$n%", .None => "-" })); facts.push(("  memory and speed", c.note())) }
+    for b in s.hardware.batteries { facts.push(("Battery", "${b.percent}%, ${b.note()}")) }
+    facts.push(("Time spent waiting, last 10 s", "")); facts.push(("  for a processor", pressure_str(s.pressure.cpu))); facts.push(("  for memory", pressure_str(s.pressure.memory))); facts.push(("  for disks", pressure_str(s.pressure.io)))
+    for f in facts { out.push([Piece { x: 1, text: f.0.clone(), style: ink_dim(p, plain()) }, Piece { x: 32, text: f.1.clone(), style: ink(p.text, plain()) }]) }
+    out
+}
+
+priv fn body(s: Screen) -> Vec<Vec<Piece>> {
+    match s.tab { .Processes => [], .Disks => disks_body(s), .Network => network_body(s), .System => system_body(s) }
+}
+
+/// How many lines the open tab has, which bounds scrolling.
+pub fn body_lines(s: Screen) -> u64 { body(s).len() }
+
+// ── menus and the footer ──
+
+/// A framed box in the middle of the window. Answers its first inner column and row.
+priv fn frame(mut g: terminal.Grid, p: Palette, w: u64, h: u64, title: str) -> (u64, u64) {
+    let (x, y): (u64, u64) = ((g.cols - w) / 2, (g.rows - h) / 2)
+    terminal.clear_rect(mut g, terminal.rect(x, y, w, h), ink(p.text, plain()))
+    let line = ink(p.accent, plain())
+    for i in 0..w { terminal.put_char(mut g, x + i, y, std.text.Char(0x2500), line); terminal.put_char(mut g, x + i, y + h - 1, std.text.Char(0x2500), line) }
+    for i in 0..h { terminal.put_char(mut g, x, y + i, std.text.Char(0x2502), line); terminal.put_char(mut g, x + w - 1, y + i, std.text.Char(0x2502), line) }
+    terminal.put_char(mut g, x, y, std.text.Char(0x250C), line); terminal.put_char(mut g, x + w - 1, y, std.text.Char(0x2510), line)
+    terminal.put_char(mut g, x, y + h - 1, std.text.Char(0x2514), line); terminal.put_char(mut g, x + w - 1, y + h - 1, std.text.Char(0x2518), line)
+    let _ = put(mut g, x + 2, y, x + w - 2, " $title ", ink_bold(p.strong, plain()))
+    (x + 2, y + 1)
+}
+
+priv fn menu(mut g: terminal.Grid, p: Palette, title: str, items: [str], choice: u64) {
+    let w: u64 = title.str_width() + 6
+    for i in items { w = std.num.max<u64>(w, i.str_width() + 6) }
+    w = std.num.min<u64>(w, g.cols - 2)
+    let show: u64 = std.num.min<u64>(items.len(), g.rows - 4)
+    let (x, y) = frame(mut g, p, w, show + 2, title)
+    let from: u64 = if choice >= show { choice + 1 - show } else { 0 }
+    for k in 0..show {
+        let picked: bool = from + k == choice
+        let gr: Ground = ground_of(p, picked)
+        if picked { terminal.clear_rect(mut g, terminal.rect(x - 1, y + k, w - 2, 1), ink(p.text, gr)) }
+        let _ = put(mut g, x, y + k, x + w - 3, items[from + k], if picked { ink_bold(p.strong, gr) } else { ink(p.text, gr) })
+    }
+}
+
+pub const HELP: [(str, str); 17] = [
+    ("Tab, 1-4", "next view, or choose one"), ("arrows, PgUp, PgDn", "move"), ("F3 or /", "search; F3 again finds the next"), ("F4 or \\", "filter; Esc clears it"),
+    ("F5 or t", "tree"), ("F6 or >", "choose what to sort by"), ("P M T N", "sort by CPU, memory, time, PID"), ("I", "reverse the order"),
+    ("u", "one user's processes"), ("H, K", "show threads (Linux), kernel threads"), ("F7, F8 or [, ]", "raise, lower priority"), ("F9 or x", "send a signal"),
+    ("n", "follow the next network interface"), ("c", "container or host memory"), ("F1 or ?", "this help"), ("F10 or q", "quit"), ("-", "not available, or hidden from you"),
+]
+
+priv fn paint_help(mut g: terminal.Grid, p: Palette) {
+    let h: u64 = std.num.min<u64>(HELP.len() + 2, g.rows - 2)
+    let (x, y) = frame(mut g, p, std.num.min<u64>(62, g.cols - 2), h, "Keys")
+    for i in 0..h - 2 {
+        let _ = put(mut g, x, y + i, g.cols - 2, HELP[i].0, ink_bold(p.strong, plain()))
+        let _ = put(mut g, x + 20, y + i, g.cols - 2, HELP[i].1, ink(p.text, plain()))
+    }
+}
+
+priv fn paint_footer(mut g: terminal.Grid, s: Screen) {
+    let p: Palette = s.pal
+    let y: u64 = g.rows - 1
+    let end: u64 = g.cols
+    if s.modal is .Search | .Filter {
+        let filtering: bool = s.modal is .Filter
+        let x: u64 = put(mut g, 0, y, end, if filtering { "Filter: " } else { "Search: " }, ink_bold(p.accent, plain()))
+        x = put(mut g, x, y, end, terminal.sanitize_visible(if filtering { s.view.filter.clone() } else { s.query.clone() }), ink_bold(p.strong, plain()))
+        x = put(mut g, x, y, end, "▏", ink(p.accent, plain())) + 2
+        let _ = put(mut g, x, y, end, "Enter keep  Esc clear", ink_dim(p, plain()))
+        return
+    }
+    if s.status is .Some(note) {
+        let bad: bool = note.1 is .Error
+        let _ = put(mut g, 0, y, end, "${if bad { "✗" } else { "✓" }} ${note.0}", ink(heat(p, if bad { 1000 } else { 0 }), plain()))
+        return
+    }
+    let x: u64 = 0
+    if s.view.filter.len() > 0 { x = put(mut g, x, y, end, "filter \"${terminal.sanitize_visible(s.view.filter)}\"", ink_bold(heat(p, 600), plain())) + 2 }
+    if s.view.user is .Some(u) { x = put(mut g, x, y, end, "user ${terminal.sanitize_visible(u)}", ink_bold(heat(p, 600), plain())) + 2 }
+    let keys: Vec<(str, str)> = if s.tab is .Processes {
+        [("F1", "help"), ("F3", "search"), ("F4", "filter"), ("F5", "tree"), ("F6", "sort"), ("F7", "nice -"), ("F8", "nice +"), ("F9", "kill"), ("Tab", "view"), ("F10", "quit")]
+    } else { [("F1", "help"), ("Tab", "view"), ("↑↓", "scroll"), ("n", "interface"), ("F10", "quit")] }
+    for kv in keys {
+        if x + kv.0.str_width() + 1 + kv.1.len() > end { break }
+        x = put(mut g, x, y, end, kv.0, ink_bold(p.text, plain())) + 1
+        x = put(mut g, x, y, end, kv.1, ink_dim(p, plain())) + 2
+    }
+}
+
+pub fn paint(mut g: terminal.Grid, s: Screen) {
+    let p: Palette = s.pal
+    if g.cols < MIN_COLS || g.rows < MIN_ROWS {
+        if g.rows > 0 { let _ = put(mut g, 0, 0, g.cols, "Window too small", ink(p.text, plain())) }
+        return
+    }
+    let heads: Vec<Head> = head_lines(s)
+    for y in 0..heads.len() { paint_head(mut g, s, heads[y], y) }
+    let top: u64 = heads.len()
+    paint_tabs(mut g, s, top)
+    if s.tab is .Processes { paint_processes(mut g, s, top + 1) } else {
+        let lines: Vec<Vec<Piece>> = body(s)
+        for k in 0..g.rows - top - 2 {
+            if s.offset + k >= lines.len() { break }
+            for piece in lines[s.offset + k] { let _ = put(mut g, piece.x, top + 1 + k, g.cols, piece.text, piece.style) }
+        }
+    }
+    match s.modal {
+        .Help => paint_help(mut g, p),
+        .Sort { choice } => { let items: Vec<str> = []; for k in SORT_KEYS { items.push(k.title()) }; menu(mut g, p, "Sort by", items, choice) },
+        .User { choice } => { let items: Vec<str> = ["everyone"]; for u in users_shown(s) { items.push(terminal.sanitize_visible(u)) }; menu(mut g, p, "Show", items, choice) },
+        .Signal { pid, start, choice } => {
+            let found: Option<u64> = for i in 0..s.rows.len() { if s.rows[i].pid == pid && s.rows[i].start() == start { break .Some(i) } } else { .None }
+            let who: str = match found { .Some(i) => ui.tokens.fit(terminal.sanitize_visible(s.rows[i].name), 20, ui.tokens.Cut.Right), .None => "exited" }
+            let items: Vec<str> = []
+            for sig in procs.SIGNALS { items.push("${pad("${sig.number()}", 2, true)} ${sig.name()}") }
+            menu(mut g, p, "Signal $pid $who", items, choice)
+        },
+        _ => (),
+    }
+    paint_footer(mut g, s)
+}

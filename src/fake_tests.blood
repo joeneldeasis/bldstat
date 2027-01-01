@@ -1,0 +1,67 @@
+/// A pretend machine for the tests: every filesystem has the size of the one `df` was recorded on.
+namespace bldstat
+
+priv fn fake_usage(path: str) -> FsUsage fails { std.os.Errno } {
+    if path == "/secret" { fail std.os.Errno { code: std.os.EACCES } }
+    if path == "/broken" { fail std.os.Errno { code: std.os.EIO } }
+    if path == "/proc" { return FsUsage { unit: 4096, blocks: 0, free: 0, avail: 0, files: 0, files_free: 0 } }
+    if path == "/m/big" { return FsUsage { unit: 4096, blocks: 524288, free: 524288, avail: 524288, files: 510233, files_free: 510232 } }
+    FsUsage { unit: 4096, blocks: 2560, free: 1827, avail: 1827, files: 510233, files_free: 510231 }
+}
+
+pub layer FakeProbe: Probe {
+    fn snapshot(_source: Source) -> Option<str> { .None }
+    fn fs_usage(path: str) -> FsUsage fails { std.os.Errno } { fake_usage(path)? }
+    fn fs_poll(path: str) -> FsPoll { FsPoll { usage: try fake_usage(path), stale: path == "/net" } }
+    fn mount_point(_path: str) -> Option<str> { .None }
+    fn proc_extra(_pid: u32) -> Option<ProcExtra> { .None }
+    fn renice(_pid: u32, _nice: i32) fails { std.os.Errno } {}
+    fn proc_detail(_pid: u32) -> Option<ProcDetail> { .None }
+    fn host(_unix_time: i64) -> Option<Host> { .Some(fake_host()) }
+    // Ends every wait at once, as Ctrl-C would, so no test sits through an interval.
+    fn pause(_ns: u64) -> bool { true }
+    fn matches(pattern: str, text: str) -> Option<bool> { if pattern == "(" { .None } else { .Some(text.contains(pattern)) } }
+    fn nvidia() -> Option<str> { .None }
+}
+
+/// A machine that started 1000 seconds ago.
+pub fn fake_host() -> Host {
+    Host { system: "Linux", node: "box", release: "6.1", machine: "x86_64", date: "01/02/27", clock: "10:20:30", uptime_ns: 1_000_000_000_000 }
+}
+
+/// Writes `text` at `path`, with the directories above it.
+pub fn plant(path: str, text: str) needs { std.sys.Fs } {
+    let dir: str = try { std.path.parent(path)? } catch { std.NotFound { .. } => "/" }
+    try { std.sys.Fs.make_dir_all(dir)?; std.sys.write_text(path, text)? } catch { std.sys.IoError { .. } => assert false }
+}
+
+pub const MOUNTINFO: str = "237 116 0:53 / / rw,relatime - overlay overlay rw\n239 237 0:58 / /proc rw - proc proc rw\n247 237 0:37 /c/hostname /etc/hostname rw,noatime - btrfs /dev/vdb1 rw\n248 237 0:37 /c/hosts /etc/hosts rw,noatime - btrfs /dev/vdb1 rw\n120 237 0:55 / /m/a rw,relatime - tmpfs tmpfs rw\n121 237 0:55 / /m/b rw,relatime - tmpfs tmpfs rw\n122 237 0:57 / /m/sp\\040ace rw shared:4 - tmpfs tmpfs rw\n123 237 0:63 / /m/big rw,relatime - tmpfs big rw\n124 237 0:64 / /net rw - nfs4 host:/export rw\n"
+
+pub fn fake_proc(pid: u32, ppid: u32, name: str, cpu_ms: u64) -> procs.Proc {
+    procs.Proc {
+        pid, ppid, uid: if pid < 100 { 0 } else { 1000 }, ruid: 0, kind: .User, state: .Sleeping, threads: 1, cpu_ns: cpu_ms * 1_000_000,
+        rss_bytes: pid.to_u64() * 1_048_576, start_unix: 1000 + pid.to_i64(), name: name.clone(), args: ["/usr/bin/$name", "--flag"], nice: .Some(0), priority: .Some(20),
+        virt: .Some(1 << 30), read: .Some(0), written: .Some(0),
+    }
+}
+
+/// Four processes. Signals and nice values are written to `/sent` rather than sent; pid 300 refuses.
+pub layer FakeProcs: procs.Procs needs { std.sys.Fs } {
+    fn read(_threads: bool) -> procs.Reading fails { std.sys.IoError } {
+        procs.Reading {
+            procs: [fake_proc(1, 0, "init", 10), fake_proc(200, 1, "web", 900), fake_proc(201, 200, "worker", 400), fake_proc(300, 1, "db", 100)],
+            taken_ns: 1_000_000_000, now_unix: 2000, ncpu: 2, mem_total: 1 << 34, mem_available: .Some(1 << 33), load: .Some((120, 98, 75)), boot_unix: 1000,
+        }
+    }
+    fn tasks(want: procs.Want) -> procs.TaskReading fails { std.sys.IoError } { procs.linux_tasks(1_000_000_000, 2000, want)? }
+    fn users() -> Map<u64, str> { let m: Map<u64, str> = Map.new(); let _ = m.insert(0, "root"); let _ = m.insert(1000, "ann"); m }
+    fn signal(pid: u32, sig: procs.Signal) fails { std.os.Errno } {
+        if pid == 300 { fail std.os.Errno { code: std.os.EPERM } }
+        plant("/sent", "${sig.name()} $pid")
+    }
+    fn renice(pid: u32, nice: i32) fails { std.os.Errno } {
+        if nice < 0 { fail std.os.Errno { code: std.os.EACCES } }
+        plant("/sent", "nice $pid $nice")
+    }
+    fn start_time(pid: u32) -> Option<procs.StartTime> { if pid == 999 { .None } else { .Some(procs.StartTime { secs: 1000 + pid.to_i64(), usec: 0 }) } }
+}

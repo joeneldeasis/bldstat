@@ -1,0 +1,83 @@
+namespace bldstat
+
+// 1000 seconds after the start: sda read 2000 times and wrote 1000, sda1 is on it, loop0 is unused,
+// and dm-0 is a named volume.
+priv const DISKSTATS: str = "   8  0 sda 2000 500 400000 4000 1000 1000 80000 6000 0 50000 10000 100 0 8000 200 10 50\n   8  1 sda1 2000 0 400000 4000 0 0 0 0 0 1 1 0 0 0 0 0 0\n   7  0 loop0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n 253  0 dm-0 1 0 8 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+
+priv fn io_machine() needs { std.sys.Fs } {
+    plant("/proc/stat", "cpu  0 0 0 0\ncpu0 300 20 100 1500 50 10 20 0 100 10\ncpu1 0 0 0 2000 0 0 0 0 0 0\nintr 5000 1 2\n")
+    plant("/proc/diskstats", DISKSTATS)
+    for d in ["sda/sda1/size", "sda/size", "loop0/size"] { plant("/sys/block/$d", "1\n") }
+    plant("/sys/block/dm-0/dm/name", "vg-root\n")
+}
+
+priv fn io(args: [str]) -> (u8, str, str) needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, FakeProbe } {
+        let code: u8 = run_io("bstat", args)
+        (code, std.sys.Stdio.Capture.stdout_text() ?? "", std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+priv const TOP: str = "Linux 6.1 (box) \t01/02/27 \t_x86_64_\t(2 CPU)\n\n"
+
+test "the plain report matches iostat's layout and sums" {
+    provide { std.sys.MemFs } {
+        io_machine()
+        let (code, out, _) = io([])
+        assert code == 0
+        assert out == "${TOP}avg-cpu:  %user   %nice %system %iowait  %steal   %idle\n           7.50    0.50    3.25    1.25    0.00   87.50\n\nDevice             tps    kB_read/s    kB_wrtn/s    kB_dscd/s    kB_read    kB_wrtn    kB_dscd\nsda               3.10       200.00        40.00         4.00     200000      40000       4000\ndm-0              0.00         0.00         0.00         0.00          4          0          0\n\n\n"
+    }
+}
+
+test "waiting times, merges, queue and use" {
+    provide { std.sys.MemFs } {
+        io_machine()
+        let out = io(["-x", "-d", "sda"]).1
+        assert out.contains("sda              2.00    200.00     0.50  20.00    2.00   100.00    1.00     40.00     1.00  50.00    6.00    40.00    0.10      4.00     0.00   0.00    2.00    40.00    0.01    5.00    0.01   5.00\n")
+        let short = io(["-xs", "-d", "sda"]).1
+        // (4000 + 6000 + 200) ms over 3100 requests
+        assert short.contains("sda               3.10    244.00     1.50    3.29    78.71    0.01   5.00\n")
+    }
+}
+
+test "disks, partitions and names can be chosen" {
+    provide { std.sys.MemFs } {
+        io_machine()
+        assert !io(["-d"]).1.contains("sda1") && !io(["-d"]).1.contains("loop0")
+        let parts = io(["-d", "-p", "sda"]).1
+        assert parts.contains("sda1 ") && !parts.contains("dm-0")
+        assert io(["-d", "-p", "ALL"]).1.contains("loop0")
+        assert io(["-dN"]).1.contains("vg-root")
+        assert io(["-d", "/dev/sda"]).1.contains("sda ")
+        assert io(["nosuch"]).0 == 1 && io(["nosuch"]).2.contains("no disk named")
+    }
+}
+
+test "units, JSON and mistakes" {
+    provide { std.sys.MemFs } {
+        io_machine()
+        assert io(["-dm", "sda"]).1.contains("MB_read/s") && io(["-dm", "sda"]).1.contains("195 ")
+        assert io(["-h", "-d", "sda"]).1.contains("195.3M      39.1M       3.9M sda\n")
+        let text = io(["-x", "--json", "-t"]).1
+        let _ = std.json.decode<std.json.Value>(text)?
+        assert text.contains("\"timestamp\": \"01/02/27 10:20:30\"") && text.contains("\"util\": 5.00") && text.contains("\"rrqm\": 20.00")
+        for bad in [["-k", "-m"], ["-o", "XML"], ["--dec", "3"], ["1", "0"], ["-g", "x"]] { assert io(bad).0 == 2 }
+    }
+}
+
+test "older kernels and macOS leave gaps, not zeros" {
+    let old = parse_disk_io("8 0 sda 2 0 8 1 2 0 8 1 0 1 1\n")
+    assert old.len() == 1 && old[0].discard.ios is .None && old[0].flush.ios is .None
+    let mac = parse_darwin_io("disk0 10 4096 5 8192 2000000 1000000\n")
+    let text = render_disks(mac, 1.0, IoLook { extended: true, short: false, mebi: false, pretty: false, style: Style {} })
+    assert text.contains("disk0           10.00      4.00        -      -    0.20     0.40")
+    assert mac[0].busy_ns is .None && mac[0].queue_ns == .Some(3000000)
+}
+
+test "a counter that was reset is unknown, and a new disk starts from nothing" {
+    let now = parse_disk_io("8 0 sda 2 0 8 1 2 0 8 1 0 1 1\n")
+    let before = parse_disk_io("8 0 sda 9 0 9 9 1 0 0 0 0 0 0\n")
+    let g = disk_grown(.Some(before[0].clone()), now[0])
+    assert g.read.ios is .None && g.write.ios == .Some(1)
+    assert disk_grown(.None, now[0]).read.ios == .Some(2)
+}

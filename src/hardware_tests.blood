@@ -1,0 +1,45 @@
+namespace bldstat
+
+test "macOS battery and graphics lines" {
+    let b = parse_darwin_power("62 discharging 310\n100 plugged -\nbroken\n")
+    assert b.len() == 2 && b[0] == Battery { percent: 62, state: .Discharging, minutes: .Some(310) }
+    assert b[0].note() == "5:10 left" && b[1].note() == "plugged in"
+    let g = parse_darwin_gpus("22 426835968 Apple M2\n- - Some Card\n")
+    assert g[0] == Gpu { name: "Apple M2", busy_percent: .Some(22), used_bytes: .Some(426835968) }
+    assert g[1].busy_percent is .None && g[1].note() == ""
+}
+
+test "nvidia-smi output, with figures a card does not give" {
+    let g = parse_nvidia("NVIDIA GeForce RTX 3080, 45, 2048, 10240\nTesla, [N/A], [N/A], 100\nNVIDIA-SMI has failed\n")
+    assert g.len() == 2 && g[0].busy_percent == .Some(45) && g[0].note() == "2.0G/10G"
+    assert g[1].busy_percent is .None && g[1].used_bytes is .None && g[1].total_bytes == .Some(104857600)
+}
+
+test "Linux batteries count energy or charge, and a mouse's is not ours" {
+    provide { std.sys.MemFs, FakeProbe } {
+        let at = "/sys/class/power_supply"
+        for f in [("BAT0/type", "Battery"), ("BAT0/capacity", "50"), ("BAT0/status", "Discharging"), ("BAT0/energy_now", "20000000"), ("BAT0/energy_full", "40000000"), ("BAT0/power_now", "10000000"),
+            ("BAT1/type", "Battery"), ("BAT1/capacity", "75"), ("BAT1/status", "Charging"), ("BAT1/charge_now", "3000000"), ("BAT1/charge_full", "4000000"), ("BAT1/current_now", "500000"),
+            ("AC/type", "Mains"), ("hidpp/type", "Battery"), ("hidpp/scope", "Device"), ("hidpp/capacity", "9")] { plant("$at/${f.0}", "${f.1}\n") }
+        let h = read_hardware()
+        assert h.batteries.len() == 2 && h.gpus.len() == 0
+        assert h.batteries[0] == Battery { percent: 50, state: .Discharging, minutes: .Some(120) }
+        assert h.batteries[1].note() == "2:00 to full"
+    }
+}
+
+test "Linux cards appear only when their driver gives figures" {
+    provide { std.sys.MemFs, FakeProbe } {
+        let at = "/sys/class/drm"
+        for f in [("card0/device/vendor", "0x1002"), ("card0/device/gpu_busy_percent", "37"), ("card0/device/mem_info_vram_used", "1073741824"), ("card0/device/mem_info_vram_total", "8589934592"),
+            ("card0-DP-1/status", "connected"), ("card1/device/vendor", "0x8086"), ("card1/gt_act_freq_mhz", "900"), ("card2/device/vendor", "0x1234"), ("version", "drm")] { plant("$at/${f.0}", "${f.1}\n") }
+        let g = read_hardware().gpus
+        assert g.len() == 2
+        assert g[0].name == "AMD" && g[0].busy_percent == .Some(37) && g[0].note() == "1.0G/8.0G"
+        assert g[1].name == "Intel" && g[1].busy_percent is .None && g[1].note() == "900 MHz"
+    }
+}
+
+test "a machine with neither shows nothing" {
+    provide { std.sys.MemFs, FakeProbe } { let h = read_hardware(); assert h.gpus.len() == 0 && h.batteries.len() == 0 }
+}

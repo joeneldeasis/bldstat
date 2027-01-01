@@ -1,0 +1,363 @@
+/// `bstat io`: disk activity, with the options and figures of `iostat`.
+namespace bldstat
+
+@derive(cli.Command, Copy, std.Eq)
+pub enum IoUnit {
+    /// Count in kibibytes (the default)
+    @cli.Command(flag: true, short: "k") Kibi,
+    /// Count in mebibytes
+    @cli.Command(flag: true, short: "m") Mebi,
+}
+
+/// Show how busy the disks are, like iostat. The first report covers the time since the start.
+@derive(cli.Command)
+pub struct IoCli {
+    /// Only processor use
+    @cli.Command(short: "c") pub cpu: bool,
+    /// Only disks
+    @cli.Command(short: "d") pub disk: bool,
+    /// Add request sizes, waiting times and %util, which can reach 100% on an SSD with speed to spare
+    @cli.Command(short: "x") pub extended: bool,
+    /// Fewer, narrower columns
+    @cli.Command(short: "s") pub short: bool,
+    /// Also show partitions, of every disk or of those listed (DISK,DISK or ALL)
+    @cli.Command(short: "p", value_name: "DISKS") pub partitions: Option<str>,
+    @cli.Command(exclusive: true) pub unit: Option<IoUnit>,
+    /// Same as --human --pretty
+    @cli.Command(short: "h") pub readable: bool,
+    /// Sizes like 1.5M
+    pub human: bool,
+    /// Put the disk's name last
+    pub pretty: bool,
+    /// Decimal places: 0, 1 or 2
+    @cli.Command(value_name: "N") pub dec: Option<u64>,
+    /// Show the names of device-mapper volumes
+    @cli.Command(short: "N") pub names: bool,
+    /// Print the time of each report
+    @cli.Command(short: "t") pub time: bool,
+    /// Skip the report that covers the time since the start
+    @cli.Command(short: "y") pub skip_first: bool,
+    /// Leave out disks that did nothing
+    @cli.Command(short: "z") pub active: bool,
+    /// Output format: JSON
+    @cli.Command(short: "o", value_name: "FORMAT") pub output: Option<str>,
+    /// Print JSON, same as -o JSON
+    pub json: bool,
+    /// Disks to show, then seconds between reports and how many to make
+    @cli.Command(positional: true, value_name: "DISK|INTERVAL|COUNT") pub rest: Vec<str>,
+}
+
+/// One kind of request. Each figure is a count since the start, or the growth between two readings.
+@derive(Copy)
+pub struct Side { pub ios: Option<u64> = .None, pub merges: Option<u64> = .None, pub bytes: Option<u64> = .None, pub ns: Option<u64> = .None }
+
+pub struct DiskIo {
+    pub name: str,
+    /// The disk a partition is on.
+    pub parent: Option<str> = .None,
+    pub read: Side,
+    pub write: Side,
+    pub discard: Side = Side {},
+    pub flush: Side = Side {},
+    /// Time with any request in progress.
+    pub busy_ns: Option<u64> = .None,
+    /// Time in progress, added up over requests.
+    pub queue_ns: Option<u64> = .None,
+}
+
+priv const SECTOR: u64 = 512
+priv const MS: u64 = 1_000_000
+
+priv fn times(n: Option<u64>, by: u64) -> Option<u64> { .Some(std.u64.saturating_mul(n?, by)) }
+
+priv fn side_at(w: [str], i: u64) -> Side {
+    Side { ios: num_at(w, i), merges: num_at(w, i + 1), bytes: times(num_at(w, i + 2), SECTOR), ns: times(num_at(w, i + 3), MS) }
+}
+
+/// `/proc/diskstats`, every device. Kernels before 4.18 count no discards, and before 5.5 no flushes.
+pub fn parse_disk_io(text: str) -> Vec<DiskIo> {
+    let out: Vec<DiskIo> = []
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() < 14 { continue }
+        out.push(DiskIo {
+            name: w[2].clone(), read: side_at(w, 3), write: side_at(w, 7), busy_ns: times(num_at(w, 12), MS), queue_ns: times(num_at(w, 13), MS),
+            discard: side_at(w, 14), flush: Side { ios: num_at(w, 18), ns: times(num_at(w, 19), MS) },
+        })
+    }
+    out
+}
+
+/// The C layer's disk list: `name reads bytes-read writes bytes-written read-ns write-ns`. macOS
+/// counts neither merges nor busy time.
+pub fn parse_darwin_io(text: str) -> Vec<DiskIo> {
+    let out: Vec<DiskIo> = []
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() != 7 { continue }
+        out.push(DiskIo {
+            name: w[0].clone(), read: Side { ios: num(w[1]), bytes: num(w[2]), ns: num(w[5]) }, write: Side { ios: num(w[3]), bytes: num(w[4]), ns: num(w[6]) },
+            queue_ns: sum_known([num(w[5]), num(w[6])]),
+        })
+    }
+    out
+}
+
+priv fn side_grown(a: Side, b: Side) -> Side {
+    Side { ios: grown(a.ios, b.ios), merges: grown(a.merges, b.merges), bytes: grown(a.bytes, b.bytes), ns: grown(a.ns, b.ns) }
+}
+
+/// What `b` did since `a`. Without an `a` the device is new, so its counters began at 0.
+pub fn disk_grown(a: Option<DiskIo>, b: DiskIo) -> DiskIo {
+    let .Some(old) = a else { return b.clone() }
+    DiskIo {
+        name: b.name.clone(), read: side_grown(old.read, b.read), write: side_grown(old.write, b.write), discard: side_grown(old.discard, b.discard),
+        flush: side_grown(old.flush, b.flush), busy_ns: grown(old.busy_ns, b.busy_ns), queue_ns: grown(old.queue_ns, b.queue_ns),
+    }
+}
+
+priv fn requests(d: DiskIo) -> Option<u64> { sum_known([d.read.ios, d.write.ios, d.discard.ios]) }
+
+priv fn did_anything(d: DiskIo) -> bool { (sum_known([d.read.ios, d.write.ios, d.discard.ios, d.flush.ios]) ?? 0) > 0 }
+
+/// How a report is laid out.
+@derive(Copy)
+pub struct IoLook { pub extended: bool, pub short: bool, pub mebi: bool, pub pretty: bool, pub style: Style }
+
+priv fn kb(bytes: Option<u64>) -> Option<f64> { .Some(bytes?.to_f64() / 1024.0) }
+
+/// A size in the chosen unit. Human sizes start from kibibytes and pick their own.
+priv fn sized(look: IoLook, v: Option<f64>) -> Option<f64> { if look.mebi && !look.style.human { scaled(v, 1.0 / 1024.0) } else { v } }
+
+/// A percentage of requests that were merged into another.
+priv fn merged(s: Side) -> Option<f64> { scaled(ratio(s.merges, .Some(std.u64.saturating_add(s.ios?, s.merges?))), 100.0) }
+
+priv fn wait_ms(ns: Option<u64>, ios: Option<u64>) -> Option<f64> { scaled(ratio(ns, ios), 1.0e-6) }
+
+priv fn side_items(s: Side, letter: str, secs: f64, look: IoLook) -> Vec<Item> {
+    let unit: str = if look.mebi { "MB" } else { "kB" }
+    [
+        item("$letter/s", 8, .Num { v: per(s.ios, secs) }), item("$letter$unit/s", 10, .Size { v: sized(look, scaled(per(s.bytes, secs), 1.0 / 1024.0)) }),
+        item("${letter}rqm/s", 9, .Num { v: per(s.merges, secs) }), item("%${letter}rqm", 7, .Percent { v: merged(s) }),
+        item("${letter}_await", 8, .Num { v: wait_ms(s.ns, s.ios) }), item("${letter}areq-sz", 9, .Size { v: scaled(ratio(s.bytes, s.ios), 1.0 / 1024.0) }),
+    ]
+}
+
+priv fn speed(look: IoLook, bytes: Option<u64>, secs: f64) -> Cell { .Size { v: sized(look, scaled(per(bytes, secs), 1.0 / 1024.0)) } }
+priv fn amount(look: IoLook, bytes: Option<u64>) -> Cell { .Whole { v: sized(look, kb(bytes)) } }
+
+/// The figures for one disk over `secs` seconds, in the groups `--pretty` puts on separate lines.
+pub fn io_items(d: DiskIo, secs: f64, look: IoLook) -> Vec<Vec<Item>> {
+    let unit: str = if look.mebi { "MB" } else { "kB" }
+    let all: Option<u64> = requests(d)
+    let wd: Option<u64> = sum_known([d.write.bytes, d.discard.bytes])
+    if !look.extended {
+        let out: Vec<Item> = [item("tps", 9, .Num { v: per(all, secs) }), item("${unit}_read/s", 13, speed(look, d.read.bytes, secs))]
+        if look.short { out.push(item("${unit}_w+d/s", 13, speed(look, wd, secs))) } else {
+            out.push(item("${unit}_wrtn/s", 13, speed(look, d.write.bytes, secs)))
+            out.push(item("${unit}_dscd/s", 13, speed(look, d.discard.bytes, secs)))
+        }
+        out.push(item("${unit}_read", 11, amount(look, d.read.bytes)))
+        if look.short { out.push(item("${unit}_w+d", 11, amount(look, wd))) } else {
+            out.push(item("${unit}_wrtn", 11, amount(look, d.write.bytes)))
+            out.push(item("${unit}_dscd", 11, amount(look, d.discard.bytes)))
+        }
+        return [out]
+    }
+    let queue: Option<f64> = scaled(per(d.queue_ns, secs), 1.0e-9)
+    let util: Option<f64> = match scaled(per(d.busy_ns, secs), 1.0e-7) { .Some(p) => .Some(if p > 100.0 { 100.0 } else { p }), .None => .None }
+    if look.short {
+        let bytes: Option<u64> = sum_known([d.read.bytes, wd])
+        return [[
+            item("tps", 9, .Num { v: per(all, secs) }), item("$unit/s", 10, speed(look, bytes, secs)),
+            item("rqm/s", 9, .Num { v: per(sum_known([d.read.merges, d.write.merges, d.discard.merges]), secs) }),
+            item("await", 8, .Num { v: wait_ms(sum_known([d.read.ns, d.write.ns, d.discard.ns]), all) }),
+            item("areq-sz", 9, .Size { v: scaled(ratio(bytes, all), 1.0 / 1024.0) }), item("aqu-sz", 8, .Num { v: queue }), item("%util", 7, .Percent { v: util }),
+        ]]
+    }
+    [
+        side_items(d.read, "r", secs, look), side_items(d.write, "w", secs, look), side_items(d.discard, "d", secs, look),
+        [item("f/s", 8, .Num { v: per(d.flush.ios, secs) }), item("f_await", 8, .Num { v: wait_ms(d.flush.ns, d.flush.ios) }), item("aqu-sz", 8, .Num { v: queue }), item("%util", 7, .Percent { v: util })],
+    ]
+}
+
+/// The disk table. An empty one still shows its headings.
+pub fn render_disks(disks: [DiskIo], secs: f64, look: IoLook) -> str {
+    let rows: Vec<Vec<Vec<Item>>> = []
+    for d in disks { rows.push(io_items(d, secs, look)) }
+    let blank: Vec<Vec<Item>> = io_items(DiskIo { name: "", read: Side {}, write: Side {} }, secs, look)
+    let out: str = ""
+    if !look.pretty {
+        out.push("${pad("Device", 13, false)}")
+        for g in blank { out.push(heads(g)) }
+        out.push("\n")
+        for i in 0..disks.len() {
+            out.push(pad(terminal.sanitize_visible(disks[i].name), 13, false))
+            for g in rows[i] { out.push(cells(g, look.style)) }
+            out.push("\n")
+        }
+        return out
+    }
+    for k in 0..blank.len() {
+        if k > 0 { out.push("\n") }
+        out.push("${heads(blank[k])} Device\n")
+        for i in 0..disks.len() { out.push("${cells(rows[i][k], look.style)} ${terminal.sanitize_visible(disks[i].name)}\n") }
+    }
+    out
+}
+
+/// `avg-cpu`, whose user and nice time include guests, and whose system time includes interrupts.
+pub fn io_cpu_items(ticks: [Option<u64>]) -> Vec<Item> {
+    let s: Vec<Option<f64>> = cpu_shares([
+        sum_known([ticks[0], ticks[7]]), sum_known([ticks[1], ticks[8]]), sum_known([ticks[2], ticks[4], ticks[5]]), ticks[3], ticks[6], ticks[9],
+    ])
+    let out: Vec<Item> = []
+    let names: [str; 6] = ["%user", "%nice", "%system", "%iowait", "%steal", "%idle"]
+    for i in 0..names.len { out.push(item(names[i], if i == 0 { 7 } else { 8 }, .Percent { v: s[i] })) }
+    out
+}
+
+/// Which disks to show. `named` empty means every disk that has been used.
+pub struct Choice { pub named: Vec<str>, pub every: bool, pub parts_of: Option<Vec<str>> }
+
+/// Decides from the disks named as arguments and the value of `-p`.
+pub fn choose(named: [str], partitions: Option<str>) -> Choice {
+    let out: Choice = Choice { named: [], every: false, parts_of: .None }
+    for n in named { if n == "ALL" { out.every = true } else { out.named.push(short_device(n)) } }
+    if partitions is .Some(list) {
+        let of: Vec<str> = []
+        for n in list.split(",") {
+            if n == "ALL" { out.every = true } else if n.len() > 0 { of.push(short_device(n)); out.named.push(short_device(n)) }
+        }
+        out.parts_of = .Some(of)
+    }
+    out
+}
+
+priv fn short_device(name: str) -> str { if name.starts_with("/dev/") { name[5..].clone() } else { name.clone() } }
+
+/// Whether `d` belongs in the report; `total` holds its counts since the start.
+pub fn Choice.takes(c: Choice, total: DiskIo) -> bool {
+    if c.named.contains(total.name) { return true }
+    let with_parts: bool = match (total.parent, c.parts_of) {
+        (.None, _) => c.named.len() == 0,
+        (.Some(_), .None) => false,
+        (.Some(p), .Some(of)) => if of.len() == 0 { true } else { of.contains(p) },
+    }
+    if c.every { return total.parent is .None || c.parts_of is .Some(_) }
+    with_parts && did_anything(total)
+}
+
+pub struct IoReading { pub cpus: Vec<CpuTime>, pub disks: Vec<DiskIo>, pub taken_ns: u64 }
+
+pub fn on_disk(path: str) -> bool needs { std.sys.Fs } { let yes: Option<bool> = try std.sys.Fs.exists(path); yes ?? false }
+
+priv fn read_io() -> IoReading needs { std.sys.Fs, std.sys.Clock, Probe } {
+    let cpus: Vec<CpuTime> = parse_cpu_times(cpu_text())
+    let taken_ns: u64 = std.sys.Clock.now()
+    if Probe.snapshot(.Disks) is .Some(text) { return IoReading { cpus, disks: parse_darwin_io(text), taken_ns } }
+    let disks: Vec<DiskIo> = parse_disk_io(read_file("/proc/diskstats") ?? "")
+    let whole: Vec<str> = []
+    let blocks: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/sys/block")
+    if blocks is .Some(list) { for e in list { whole.push(e.name.clone()) } }
+    for d in mut disks {
+        // sysfs writes the `/` in names such as `cciss/c0d0` as `!`.
+        let node: str = d.name.replace("/", "!")
+        if whole.len() == 0 || whole.contains(node) { continue }
+        d.parent = for w in whole { if node.starts_with(w) && on_disk("/sys/block/$w/$node") { break .Some(w.replace("!", "/")) } } else { .Some("") }
+    }
+    IoReading { cpus, disks, taken_ns }
+}
+
+/// The disks to report, as growth since `before`, or since the start without one.
+priv fn disks_since(before: Option<IoReading>, now: IoReading, c: Choice, active: bool, names: bool) -> Vec<DiskIo> needs { std.sys.Fs } {
+    let out: Vec<DiskIo> = []
+    for d in now.disks {
+        if !c.takes(d) { continue }
+        let old: Option<DiskIo> = match before { .Some(b) => for o in b.disks { if o.name == d.name { break .Some(o.clone()) } } else { .None }, .None => .None }
+        let g: DiskIo = disk_grown(old, d)
+        if active && !did_anything(g) { continue }
+        if names && d.name.starts_with("dm-") {
+            if read_file("/sys/block/${d.name}/dm/name") is .Some(n) { g.name = n.trim().clone() }
+        }
+        out.push(g)
+    }
+    out
+}
+
+pub fn run_io(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Probe } {
+    let c: IoCli = try { cli.parse_versioned<IoCli>("$name io", "", join_optional(args, 'p', "cdhkmNstxyz", "partitions", ""))? } catch { u => return explain(u) }
+    let named: Vec<str> = []
+    let numbers: Vec<str> = []
+    for w in c.rest {
+        let digit: bool = w.len() > 0 && w.byte(0) >= '0' && w.byte(0) <= '9'
+        if digit || numbers.len() > 0 { numbers.push(w.clone()) } else { named.push(w.clone()) }
+    }
+    let .Some(t) = timing_of(numbers) else { return wrong_usage("$name io", TIMING_HELP) }
+    let .Some(asked) = is_json(c.output) else { return wrong_usage("$name io", "-o takes JSON") }
+    if (c.dec ?? 2) > 2 { return wrong_usage("$name io", "--dec takes 0, 1 or 2") }
+    let json: bool = asked || c.json
+    let look: IoLook = IoLook {
+        extended: c.extended, short: c.short, mebi: c.unit == .Some(.Mebi), pretty: c.pretty || c.readable,
+        style: Style { dec: c.dec ?? 2, human: c.human || c.readable },
+    }
+    let (show_cpu, show_disk): (bool, bool) = (c.cpu || !c.disk, c.disk || !c.cpu)
+    let pick: Choice = choose(named, c.partitions)
+    let h: Host = host_now()
+    let last: IoReading = read_io()
+    if (show_cpu && last.cpus.len() == 0) || (show_disk && last.disks.len() == 0 && last.cpus.len() == 0) {
+        std.sys.Stdio.eprintln("$name io: cannot read the disk and processor counters")
+        return 1
+    }
+    for n in pick.named {
+        let known: bool = for d in last.disks { if d.name == n { break true } } else { false }
+        if !known { std.sys.Stdio.eprintln("$name io: no disk named '${terminal.sanitize_visible(n)}'"); return 1 }
+    }
+    let cpus: u64 = last.cpus.len()
+    if send(if json { json_open(h, cpus) } else { "${banner(h, cpus)}\n" }) is .Some(code) { return code }
+    let from_start: bool = !(c.skip_first && t.interval > 0)
+    // The report since the start counts as one of them.
+    let pace: Pace = Pace.begin(t, match t.count { .Some(n) => .Some(if from_start { n - 1 } else { n }), .None => .None })
+    let first: bool = true
+    let before: Option<IoReading> = .None
+    if !from_start {
+        if !pace.wait() { return emit(if json { JSON_CLOSE } else { "" }) }
+        before = .Some(last)
+        last = read_io()
+    }
+    loop {
+        let secs: f64 = match before { .Some(b) => seconds(std.u64.saturating_sub(last.taken_ns, b.taken_ns)), .None => seconds(h.uptime_ns) }
+        let now: Host = host_now()
+        let disks: Vec<DiskIo> = if show_disk { disks_since(before, last, pick, c.active, c.names) } else { [] }
+        let spent: Vec<Option<u64>> = spent_sum(match before { .Some(b) => spent_each(b.cpus, last.cpus), .None => spent_each([], last.cpus) }, .None)
+        let text: str = ""
+        if json {
+            let parts: Vec<str> = []
+            if c.time { parts.push("\"timestamp\": ${json_str("${now.date} ${now.clock}")}") }
+            if show_cpu { parts.push("\"avg-cpu\": {${joined(json_items(io_cpu_items(spent), look.style.dec), ", ")}}") }
+            if show_disk {
+                let rows: Vec<str> = []
+                for d in disks {
+                    let figures: Vec<str> = ["\"disk_device\": ${json_str(d.name)}"]
+                    for g in io_items(d, secs, look) { for f in json_items(g, look.style.dec) { figures.push(f.clone()) } }
+                    rows.push("{${joined(figures, ", ")}}")
+                }
+                parts.push(json_rows("disk", rows))
+            }
+            text = json_reading(parts, first)
+        } else {
+            if c.time { text.push("${now.date} ${now.clock}\n") }
+            if show_cpu {
+                let items: Vec<Item> = io_cpu_items(spent)
+                text.push("avg-cpu:${heads(items)}\n        ${cells(items, look.style)}\n\n")
+            }
+            if show_disk { text.push(render_disks(disks, secs, look)) }
+            text.push("\n\n")
+        }
+        if send(text) is .Some(code) { break code }
+        first = false
+        if !pace.wait() { break emit(if json { JSON_CLOSE } else { "" }) }
+        before = .Some(last)
+        last = read_io()
+    }
+}

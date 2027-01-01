@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          scripts/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood lint
+      - name: Check shell scripts
+        run: shellcheck scripts/*.sh packaging/*.sh
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          scripts/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood test
+      - name: Build
+        run: |
+          mkdir -p dist
+          blood build bldstat.main -o dist/bldstat
+          ln -s bldstat dist/bstat
+      - name: Run every command
+        run: |
+          dist/bldstat --version
+          dist/bstat --once --top 5
+          dist/bstat disk -hT
+          dist/bstat mem -h
+          dist/bstat io -x
+          dist/bstat cpu -P ALL
+          dist/bstat proc
+          dist/bstat net
+          dist/bstat --json | python3 -m json.tool > /dev/null
+      - name: Drive the live screen
+        run: scripts/terminal-test.py dist/bstat
+      - name: Check documents and completions
+        run: scripts/check-docs.py dist/bstat
+
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          scripts/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          mkdir -p dist
+          blood build bldstat.main -o dist/bldstat
+          ln -s bldstat dist/bstat
+      - name: Compare with df and free
+        run: scripts/compare.sh "$PWD/dist/bstat"
+      - name: Compare with iostat, mpstat and pidstat
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sysstat
+          scripts/compare-sysstat.py dist/bstat
+      - name: Compare with the kernel
+        run: scripts/live-check.py dist/bstat

@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 952 568" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" role="img" aria-label="The bldstat live screen"><rect width="100%" height="100%" rx="8" fill="#111827"/>
+<text xml:space="preserve" x="39.2" y="27.5" textLength="8.4" fill="#60a5fa" font-weight="700">0</text>
+<text xml:space="preserve" x="47.6" y="27.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="56.0" y="27.5" textLength="201.6" fill="#f87171">||||||||||||||||||||||||</text>
+<text xml:space="preserve" x="257.6" y="27.5" textLength="50.4" fill="#f3f4f6" font-weight="700">100.0%</text>
+<text xml:space="preserve" x="308.0" y="27.5" textLength="33.6" fill="#9ca3af">]   </text>
+<text xml:space="preserve" x="341.6" y="27.5" textLength="8.4" fill="#60a5fa" font-weight="700">4</text>
+<text xml:space="preserve" x="350.0" y="27.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="576.8" y="27.5" textLength="33.6" fill="#f3f4f6" font-weight="700">0.0%</text>
+<text xml:space="preserve" x="610.4" y="27.5" textLength="33.6" fill="#9ca3af">]   </text>
+<text xml:space="preserve" x="644.0" y="27.5" textLength="42.0" fill="#7c8696">Load </text>
+<text xml:space="preserve" x="686.0" y="27.5" textLength="142.8" fill="#d1d5db">0.65 0.22 0.13   </text>
+<text xml:space="preserve" x="828.8" y="27.5" textLength="25.2" fill="#7c8696">Up </text>
+<text xml:space="preserve" x="854.0" y="27.5" textLength="67.2" fill="#d1d5db">01:55:37</text>
+<text xml:space="preserve" x="39.2" y="45.5" textLength="8.4" fill="#60a5fa" font-weight="700">1</text>
+<text xml:space="preserve" x="47.6" y="45.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="274.4" y="45.5" textLength="33.6" fill="#f3f4f6" font-weight="700">1.3%</text>
+<text xml:space="preserve" x="308.0" y="45.5" textLength="33.6" fill="#9ca3af">]   </text>
+<text xml:space="preserve" x="341.6" y="45.5" textLength="8.4" fill="#60a5fa" font-weight="700">5</text>
+<text xml:space="preserve" x="350.0" y="45.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="576.8" y="45.5" textLength="33.6" fill="#f3f4f6" font-weight="700">0.7%</text>
+<text xml:space="preserve" x="610.4" y="45.5" textLength="33.6" fill="#9ca3af">]   </text>
+<text xml:space="preserve" x="644.0" y="45.5" textLength="50.4" fill="#7c8696">Tasks </text>
+<text xml:space="preserve" x="694.4" y="45.5" textLength="33.6" fill="#d1d5db">9   </text>
+<text xml:space="preserve" x="728.0" y="45.5" textLength="67.2" fill="#7c8696">Running </text>
+<text xml:space="preserve" x="795.2" y="45.5" textLength="33.6" fill="#d1d5db">4   </text>
+<text xml:space="preserve" x="828.8" y="45.5" textLength="67.2" fill="#7c8696">Threads </text>
+<text xml:space="preserve" x="896.0" y="45.5" textLength="8.4" fill="#d1d5db">9</text>
+<text xml:space="preserve" x="39.2" y="63.5" textLength="8.4" fill="#60a5fa" font-weight="700">2</text>
+<text xml:space="preserve" x="47.6" y="63.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="274.4" y="63.5" textLength="33.6" fill="#f3f4f6" font-weight="700">1.3%</text>
+<text xml:space="preserve" x="308.0" y="63.5" textLength="33.6" fill="#9ca3af">]   </text>
+<text xml:space="preserve" x="341.6" y="63.5" textLength="8.4" fill="#60a5fa" font-weight="700">6</text>
+<text xml:space="preserve" x="350.0" y="63.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="576.8" y="63.5" textLength="33.6" fill="#f3f4f6" font-weight="700">0.0%</text>
+<text xml:space="preserve" x="610.4" y="63.5" textLength="8.4" fill="#9ca3af">]</text>
+<text xml:space="preserve" x="39.2" y="81.5" textLength="8.4" fill="#60a5fa" font-weight="700">3</text>
+<text xml:space="preserve" x="47.6" y="81.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="274.4" y="81.5" textLength="33.6" fill="#f3f4f6" font-weight="700">0.0%</text>
+<text xml:space="preserve" x="308.0" y="81.5" textLength="33.6" fill="#9ca3af">]   </text>
+<text xml:space="preserve" x="341.6" y="81.5" textLength="8.4" fill="#60a5fa" font-weight="700">7</text>
+<text xml:space="preserve" x="350.0" y="81.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="576.8" y="81.5" textLength="33.6" fill="#f3f4f6" font-weight="700">0.0%</text>
+<text xml:space="preserve" x="610.4" y="81.5" textLength="8.4" fill="#9ca3af">]</text>
+<text xml:space="preserve" x="22.4" y="99.5" textLength="33.6" fill="#60a5fa" font-weight="700">Mem </text>
+<text xml:space="preserve" x="56.0" y="99.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="64.4" y="99.5" textLength="58.8" fill="#63ce7c">|||||||</text>
+<text xml:space="preserve" x="467.6" y="99.5" textLength="75.6" fill="#f3f4f6" font-weight="700">477M/3.9G</text>
+<text xml:space="preserve" x="543.2" y="99.5" textLength="25.2" fill="#9ca3af">]  </text>
+<text xml:space="preserve" x="568.4" y="99.5" textLength="33.6" fill="#60a5fa" font-weight="700">Swp </text>
+<text xml:space="preserve" x="602.0" y="99.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="862.4" y="99.5" textLength="58.8" fill="#f3f4f6" font-weight="700">0B/4.9G</text>
+<text xml:space="preserve" x="921.2" y="99.5" textLength="8.4" fill="#9ca3af">]</text>
+<text xml:space="preserve" x="22.4" y="117.5" textLength="42.0" fill="#60a5fa" font-weight="700">Disk </text>
+<text xml:space="preserve" x="64.4" y="117.5" textLength="16.8" fill="#d1d5db">/ </text>
+<text xml:space="preserve" x="81.2" y="117.5" textLength="8.4" fill="#9ca3af">[</text>
+<text xml:space="preserve" x="89.6" y="117.5" textLength="25.2" fill="#43d18f">|||</text>
+<text xml:space="preserve" x="803.6" y="117.5" textLength="16.8" fill="#f3f4f6" font-weight="700">4%</text>
+<text xml:space="preserve" x="820.4" y="117.5" textLength="16.8" fill="#9ca3af">] </text>
+<text xml:space="preserve" x="837.2" y="117.5" textLength="75.6" fill="#7c8696">311G free</text>
+<text xml:space="preserve" x="22.4" y="135.5" textLength="42.0" fill="#60a5fa" font-weight="700">I/O  </text>
+<text xml:space="preserve" x="64.4" y="135.5" textLength="42.0" fill="#d1d5db">vda  </text>
+<text xml:space="preserve" x="106.4" y="135.5" textLength="42.0" fill="#7c8696">read </text>
+<text xml:space="preserve" x="148.4" y="135.5" textLength="75.6" fill="#d1d5db">875K/s   </text>
+<text xml:space="preserve" x="224.0" y="135.5" textLength="50.4" fill="#7c8696">write </text>
+<text xml:space="preserve" x="274.4" y="135.5" textLength="58.8" fill="#d1d5db">0B/s   </text>
+<text xml:space="preserve" x="333.2" y="135.5" textLength="42.0" fill="#7c8696">busy </text>
+<text xml:space="preserve" x="375.2" y="135.5" textLength="33.6" fill="#d1d5db">0.5%</text>
+<text xml:space="preserve" x="22.4" y="153.5" textLength="42.0" fill="#60a5fa" font-weight="700">Net  </text>
+<text xml:space="preserve" x="64.4" y="153.5" textLength="33.6" fill="#d1d5db">lo  </text>
+<text xml:space="preserve" x="98.0" y="153.5" textLength="67.2" fill="#7c8696">down    </text>
+<text xml:space="preserve" x="165.2" y="153.5" textLength="134.4" fill="#d1d5db">0B/s      ▁▁▁   </text>
+<text xml:space="preserve" x="299.6" y="153.5" textLength="50.4" fill="#7c8696">up    </text>
+<text xml:space="preserve" x="350.0" y="153.5" textLength="134.4" fill="#d1d5db">0B/s      ▁▁▁   </text>
+<text xml:space="preserve" x="484.4" y="153.5" textLength="92.4" fill="#7c8696">since boot </text>
+<text xml:space="preserve" x="576.8" y="153.5" textLength="117.6" fill="#d1d5db">0B down, 0B up</text>
+<rect x="22.4" y="158" width="92.4" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="22.4" y="171.5" textLength="92.4" fill="#f3f4f6" font-weight="700"> Processes </text>
+<text xml:space="preserve" x="123.2" y="171.5" textLength="210.0" fill="#9ca3af"> Disks   Network   System</text>
+<text xml:space="preserve" x="47.6" y="189.5" textLength="67.2" fill="#7c8696">PID USER</text>
+<text xml:space="preserve" x="165.2" y="189.5" textLength="193.2" fill="#7c8696">PRI  NI  VIRT   RES S  </text>
+<text xml:space="preserve" x="358.4" y="189.5" textLength="50.4" fill="#60a5fa" font-weight="700">CPU%  </text>
+<text xml:space="preserve" x="408.8" y="189.5" textLength="168.0" fill="#7c8696">MEM%  READ/s WRITE/s</text>
+<text xml:space="preserve" x="618.8" y="189.5" textLength="109.2" fill="#7c8696">TIME+ COMMAND</text>
+<rect x="14.0" y="194" width="50.4" height="18" fill="#1f2937"/>
+<rect x="64.4" y="194" width="109.2" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="64.4" y="207.5" textLength="109.2" fill="#9ca3af">8 root       </text>
+<rect x="173.6" y="194" width="67.2" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="173.6" y="207.5" textLength="67.2" fill="#d1d5db">20   0  </text>
+<rect x="240.8" y="194" width="50.4" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="240.8" y="207.5" textLength="50.4" fill="#9ca3af">2.3M  </text>
+<rect x="291.2" y="194" width="42.0" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="291.2" y="207.5" textLength="42.0" fill="#d1d5db">1.5M </text>
+<rect x="333.2" y="194" width="16.8" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="333.2" y="207.5" textLength="16.8" fill="#34d399" font-weight="700">R </text>
+<rect x="350.0" y="194" width="8.4" height="18" fill="#1f2937"/>
+<rect x="358.4" y="194" width="33.6" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="358.4" y="207.5" textLength="33.6" fill="#f87170">99.8</text>
+<rect x="392.0" y="194" width="25.2" height="18" fill="#1f2937"/>
+<rect x="417.2" y="194" width="25.2" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="417.2" y="207.5" textLength="25.2" fill="#7c8696">0.0</text>
+<rect x="442.4" y="194" width="50.4" height="18" fill="#1f2937"/>
+<rect x="492.8" y="194" width="109.2" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="492.8" y="207.5" textLength="109.2" fill="#7c8696">0B      0B   </text>
+<rect x="602.0" y="194" width="67.2" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="602.0" y="207.5" textLength="67.2" fill="#9ca3af">0:02.02 </text>
+<rect x="669.2" y="194" width="25.2" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="669.2" y="207.5" textLength="25.2" fill="#f3f4f6">sh </text>
+<rect x="694.4" y="194" width="184.8" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="694.4" y="207.5" textLength="184.8" fill="#9ca3af">-c while :; do :; done</text>
+<rect x="879.2" y="194" width="58.8" height="18" fill="#1f2937"/>
+<text xml:space="preserve" x="64.4" y="225.5" textLength="50.4" fill="#9ca3af">1 root</text>
+<text xml:space="preserve" x="173.6" y="225.5" textLength="67.2" fill="#d1d5db">20   0  </text>
+<text xml:space="preserve" x="240.8" y="225.5" textLength="58.8" fill="#9ca3af"> 15M   </text>
+<text xml:space="preserve" x="299.6" y="225.5" textLength="33.6" fill="#d1d5db">10M </text>
+<text xml:space="preserve" x="333.2" y="225.5" textLength="84.0" fill="#7c8696">S   0.0   </text>
+<text xml:space="preserve" x="417.2" y="225.5" textLength="25.2" fill="#38d296">0.3</text>
+<text xml:space="preserve" x="492.8" y="225.5" textLength="16.8" fill="#7c8696">0B</text>
+<text xml:space="preserve" x="560.0" y="225.5" textLength="42.0" fill="#7c8696">0B   </text>
+<text xml:space="preserve" x="602.0" y="225.5" textLength="67.2" fill="#9ca3af">0:00.01 </text>
+<text xml:space="preserve" x="669.2" y="225.5" textLength="67.2" fill="#f3f4f6">python3 </text>
+<text xml:space="preserve" x="736.4" y="225.5" textLength="201.6" fill="#9ca3af">-c import subprocess,sys</text>
+<text xml:space="preserve" x="64.4" y="243.5" textLength="50.4" fill="#9ca3af">6 root</text>
+<text xml:space="preserve" x="173.6" y="243.5" textLength="67.2" fill="#d1d5db">20   0  </text>
+<text xml:space="preserve" x="240.8" y="243.5" textLength="50.4" fill="#9ca3af">2.6M  </text>
+<text xml:space="preserve" x="291.2" y="243.5" textLength="42.0" fill="#d1d5db">1.6M </text>
+<text xml:space="preserve" x="333.2" y="243.5" textLength="8.4" fill="#7c8696">S</text>
+<text xml:space="preserve" x="366.8" y="243.5" textLength="75.6" fill="#7c8696">0.0   0.0</text>
+<text xml:space="preserve" x="492.8" y="243.5" textLength="16.8" fill="#7c8696">0B</text>
+<text xml:space="preserve" x="560.0" y="243.5" textLength="42.0" fill="#7c8696">0B   </text>
+<text xml:space="preserve" x="602.0" y="243.5" textLength="67.2" fill="#9ca3af">0:00.00 </text>
+<text xml:space="preserve" x="669.2" y="243.5" textLength="50.4" fill="#f3f4f6">sleep </text>
+<text xml:space="preserve" x="719.6" y="243.5" textLength="33.6" fill="#9ca3af">3600</text>
+<text xml:space="preserve" x="64.4" y="261.5" textLength="50.4" fill="#9ca3af">7 root</text>
+<text xml:space="preserve" x="173.6" y="261.5" textLength="67.2" fill="#d1d5db">20   0  </text>
+<text xml:space="preserve" x="240.8" y="261.5" textLength="50.4" fill="#9ca3af">2.6M  </text>
+<text xml:space="preserve" x="291.2" y="261.5" textLength="42.0" fill="#d1d5db">1.6M </text>
+<text xml:space="preserve" x="333.2" y="261.5" textLength="109.2" fill="#7c8696">S   0.0   0.0</text>
+<text xml:space="preserve" x="492.8" y="261.5" textLength="16.8" fill="#7c8696">0B</text>
+<text xml:space="preserve" x="560.0" y="261.5" textLength="42.0" fill="#7c8696">0B   </text>
+<text xml:space="preserve" x="602.0" y="261.5" textLength="67.2" fill="#9ca3af">0:00.00 </text>
+<text xml:space="preserve" x="669.2" y="261.5" textLength="42.0" fill="#f3f4f6">tail </text>
+<text xml:space="preserve" x="711.2" y="261.5" textLength="100.8" fill="#9ca3af">-f /dev/null</text>
+<text xml:space="preserve" x="56.0" y="279.5" textLength="58.8" fill="#9ca3af"> 9 root</text>
+<text xml:space="preserve" x="173.6" y="279.5" textLength="67.2" fill="#d1d5db">20   0  </text>
+<text xml:space="preserve" x="240.8" y="279.5" textLength="50.4" fill="#9ca3af">2.3M  </text>
+<text xml:space="preserve" x="291.2" y="279.5" textLength="42.0" fill="#d1d5db">1.6M </text>
+<text xml:space="preserve" x="333.2" y="279.5" textLength="8.4" fill="#7c8696">S</text>
+<text xml:space="preserve" x="366.8" y="279.5" textLength="75.6" fill="#7c8696">0.0   0.0</text>
+<text xml:space="preserve" x="492.8" y="279.5" textLength="16.8" fill="#7c8696">0B</text>
+<text xml:space="preserve" x="560.0" y="279.5" textLength="42.0" fill="#7c8696">0B   </text>
+<text xml:space="preserve" x="602.0" y="279.5" textLength="67.2" fill="#9ca3af">0:00.00 </text>
+<text xml:space="preserve" x="669.2" y="279.5" textLength="25.2" fill="#f3f4f6">sh </text>
+<text xml:space="preserve" x="694.4" y="279.5" textLength="243.6" fill="#9ca3af">-c while :; do sleep 0.01; do</text>
+<text xml:space="preserve" x="56.0" y="297.5" textLength="58.8" fill="#9ca3af">11 root</text>
+<text xml:space="preserve" x="173.6" y="297.5" textLength="75.6" fill="#d1d5db">20   0   </text>
+<text xml:space="preserve" x="249.2" y="297.5" textLength="50.4" fill="#9ca3af">25M   </text>
+<text xml:space="preserve" x="299.6" y="297.5" textLength="33.6" fill="#d1d5db">18M </text>
+<text xml:space="preserve" x="333.2" y="297.5" textLength="8.4" fill="#7c8696">S</text>
+<text xml:space="preserve" x="366.8" y="297.5" textLength="50.4" fill="#7c8696">0.0   </text>
+<text xml:space="preserve" x="417.2" y="297.5" textLength="25.2" fill="#3bd294">0.5</text>
+<text xml:space="preserve" x="492.8" y="297.5" textLength="16.8" fill="#7c8696">0B</text>
+<text xml:space="preserve" x="560.0" y="297.5" textLength="42.0" fill="#7c8696">0B   </text>
+<text xml:space="preserve" x="602.0" y="297.5" textLength="67.2" fill="#9ca3af">0:00.04 </text>
+<text xml:space="preserve" x="669.2" y="297.5" textLength="67.2" fill="#f3f4f6">python3 </text>
+<text xml:space="preserve" x="736.4" y="297.5" textLength="159.6" fill="#9ca3af">-m http.server 8000</text>
+<text xml:space="preserve" x="14.0" y="315.5" textLength="159.6" fill="#9ca3af">     12 root       </text>
+<text xml:space="preserve" x="173.6" y="315.5" textLength="75.6" fill="#d1d5db">20   0   </text>
+<text xml:space="preserve" x="249.2" y="315.5" textLength="50.4" fill="#9ca3af">16M   </text>
+<text xml:space="preserve" x="299.6" y="315.5" textLength="33.6" fill="#d1d5db">12M </text>
+<text xml:space="preserve" x="333.2" y="315.5" textLength="33.6" fill="#34d399" font-weight="700">R   </text>
+<text xml:space="preserve" x="366.8" y="315.5" textLength="50.4" fill="#7c8696">0.0   </text>
+<text xml:space="preserve" x="417.2" y="315.5" textLength="75.6" fill="#38d296">0.3      </text>
+<text xml:space="preserve" x="492.8" y="315.5" textLength="109.2" fill="#7c8696">0B      0B   </text>
+<text xml:space="preserve" x="602.0" y="315.5" textLength="67.2" fill="#9ca3af">0:00.01 </text>
+<text xml:space="preserve" x="669.2" y="315.5" textLength="67.2" fill="#f3f4f6">python3 </text>
+<text xml:space="preserve" x="736.4" y="315.5" textLength="201.6" fill="#9ca3af">/srv/terminal-test.py /s</text>
+<text xml:space="preserve" x="56.0" y="333.5" textLength="58.8" fill="#9ca3af">14 root</text>
+<text xml:space="preserve" x="173.6" y="333.5" textLength="67.2" fill="#d1d5db">20   0  </text>
+<text xml:space="preserve" x="240.8" y="333.5" textLength="50.4" fill="#9ca3af"> 16G  </text>
+<text xml:space="preserve" x="291.2" y="333.5" textLength="42.0" fill="#d1d5db">1.8M </text>
+<text xml:space="preserve" x="333.2" y="333.5" textLength="8.4" fill="#34d399" font-weight="700">R</text>
+<text xml:space="preserve" x="341.6" y="333.5" textLength="100.8" fill="#7c8696">   0.0   0.0</text>
+<text xml:space="preserve" x="492.8" y="333.5" textLength="16.8" fill="#7c8696">0B</text>
+<text xml:space="preserve" x="560.0" y="333.5" textLength="42.0" fill="#7c8696">0B   </text>
+<text xml:space="preserve" x="602.0" y="333.5" textLength="67.2" fill="#9ca3af">0:00.00 </text>
+<text xml:space="preserve" x="669.2" y="333.5" textLength="42.0" fill="#7c8696">/srv/</text>
+<text xml:space="preserve" x="711.2" y="333.5" textLength="42.0" fill="#f3f4f6">bstat</text>
+<text xml:space="preserve" x="47.6" y="351.5" textLength="67.2" fill="#9ca3af">188 root</text>
+<text xml:space="preserve" x="173.6" y="351.5" textLength="67.2" fill="#d1d5db">20   0  </text>
+<text xml:space="preserve" x="240.8" y="351.5" textLength="67.2" fill="#9ca3af">  0B    </text>
+<text xml:space="preserve" x="308.0" y="351.5" textLength="25.2" fill="#d1d5db">0B </text>
+<text xml:space="preserve" x="333.2" y="351.5" textLength="33.6" fill="#34d399" font-weight="700">R   </text>
+<text xml:space="preserve" x="366.8" y="351.5" textLength="75.6" fill="#7c8696">0.0   0.0</text>
+<text xml:space="preserve" x="492.8" y="351.5" textLength="16.8" fill="#7c8696"> -</text>
+<text xml:space="preserve" x="560.0" y="351.5" textLength="42.0" fill="#7c8696"> -   </text>
+<text xml:space="preserve" x="602.0" y="351.5" textLength="67.2" fill="#9ca3af">0:00.00 </text>
+<text xml:space="preserve" x="669.2" y="351.5" textLength="58.8" fill="#7c8696">[sleep]</text>
+<text xml:space="preserve" x="14.0" y="549.5" textLength="25.2" fill="#d1d5db" font-weight="700">F1 </text>
+<text xml:space="preserve" x="39.2" y="549.5" textLength="50.4" fill="#7c8696">help  </text>
+<text xml:space="preserve" x="89.6" y="549.5" textLength="25.2" fill="#d1d5db" font-weight="700">F3 </text>
+<text xml:space="preserve" x="114.8" y="549.5" textLength="67.2" fill="#7c8696">search  </text>
+<text xml:space="preserve" x="182.0" y="549.5" textLength="25.2" fill="#d1d5db" font-weight="700">F4 </text>
+<text xml:space="preserve" x="207.2" y="549.5" textLength="67.2" fill="#7c8696">filter  </text>
+<text xml:space="preserve" x="274.4" y="549.5" textLength="25.2" fill="#d1d5db" font-weight="700">F5 </text>
+<text xml:space="preserve" x="299.6" y="549.5" textLength="50.4" fill="#7c8696">tree  </text>
+<text xml:space="preserve" x="350.0" y="549.5" textLength="25.2" fill="#d1d5db" font-weight="700">F6 </text>
+<text xml:space="preserve" x="375.2" y="549.5" textLength="50.4" fill="#7c8696">sort  </text>
+<text xml:space="preserve" x="425.6" y="549.5" textLength="25.2" fill="#d1d5db" font-weight="700">F7 </text>
+<text xml:space="preserve" x="450.8" y="549.5" textLength="67.2" fill="#7c8696">nice -  </text>
+<text xml:space="preserve" x="518.0" y="549.5" textLength="25.2" fill="#d1d5db" font-weight="700">F8 </text>
+<text xml:space="preserve" x="543.2" y="549.5" textLength="67.2" fill="#7c8696">nice +  </text>
+<text xml:space="preserve" x="610.4" y="549.5" textLength="25.2" fill="#d1d5db" font-weight="700">F9 </text>
+<text xml:space="preserve" x="635.6" y="549.5" textLength="50.4" fill="#7c8696">kill  </text>
+<text xml:space="preserve" x="686.0" y="549.5" textLength="33.6" fill="#d1d5db" font-weight="700">Tab </text>
+<text xml:space="preserve" x="719.6" y="549.5" textLength="50.4" fill="#7c8696">view  </text>
+<text xml:space="preserve" x="770.0" y="549.5" textLength="33.6" fill="#d1d5db" font-weight="700">F10 </text>
+<text xml:space="preserve" x="803.6" y="549.5" textLength="33.6" fill="#7c8696">quit</text>
+</svg>

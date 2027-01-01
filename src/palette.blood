@@ -1,0 +1,75 @@
+// Adapted from apps/bpm in anomalyco/blood v0.0.30 (MIT). See THIRD-PARTY-NOTICES.md.
+/// The live screen's colours.
+namespace bldstat
+
+/// `mono` (`NO_COLOR`, or `color = "never"`) paints the terminal's own colours and says everything
+/// with bold, dim and reverse instead.
+@derive(Copy)
+pub struct Palette {
+    pub strong: terminal.Color,
+    pub text: terminal.Color,
+    pub muted: terminal.Color,
+    pub faint: terminal.Color,
+    pub accent: terminal.Color,
+    pub sel: terminal.Color,
+    pub good: u32,
+    pub warm: u32,
+    pub hot: u32,
+    pub mono: bool,
+}
+
+pub fn palette_dark() -> Palette {
+    Palette {
+        strong: terminal.hex_color(0xF3F4F6), text: terminal.hex_color(0xD1D5DB), muted: terminal.hex_color(0x9CA3AF),
+        faint: terminal.hex_color(0x7C8696), accent: terminal.hex_color(0x60A5FA), sel: terminal.hex_color(0x1F2937),
+        good: 0x34D399, warm: 0xFBBF24, hot: 0xF87171, mono: false,
+    }
+}
+
+pub fn palette_light() -> Palette {
+    Palette {
+        strong: terminal.hex_color(0x111827), text: terminal.hex_color(0x1F2937), muted: terminal.hex_color(0x4B5563),
+        faint: terminal.hex_color(0x6B7280), accent: terminal.hex_color(0x2563EB), sel: terminal.hex_color(0xE5E7EB),
+        good: 0x047857, warm: 0xB45309, hot: 0xDC2626, mono: false,
+    }
+}
+
+pub fn palette_mono() -> Palette {
+    let c: terminal.Color = terminal.Color.Default
+    Palette { strong: c, text: c, muted: c, faint: c, accent: c, sel: c, good: 0, warm: 0, hot: 0, mono: true }
+}
+
+priv fn mix(a: u32, b: u32, t: u64) -> u32 {
+    let out: u32 = 0
+    for k in 0..3u64 {
+        let shift: u32 = (k * 8).to_u32()
+        let x: u64 = ((a >> shift) & 0xFF).to_u64()
+        let y: u64 = ((b >> shift) & 0xFF).to_u64()
+        out = out | (((x * (1000 - t) + y * t) / 1000).to_u32() << shift)
+    }
+    out
+}
+
+/// The heat colour for `t` tenths of a percent: calm, then warm, then hot.
+pub fn heat(p: Palette, t: u64) -> terminal.Color {
+    if p.mono { return terminal.Color.Default }
+    let c: u64 = std.num.min<u64>(t, 1000)
+    terminal.hex_color(if c <= 500 { mix(p.good, p.warm, c * 2) } else { mix(p.warm, p.hot, (c - 500) * 2) })
+}
+
+/// What text is painted on: the selection tint or the terminal's own ground.
+@derive(Copy)
+pub struct Ground { pub bg: terminal.Color, pub attr: terminal.Attr }
+
+pub fn plain() -> Ground { Ground { bg: terminal.Color.Default, attr: terminal.ATTR_NONE } }
+
+pub fn ground_of(p: Palette, selected: bool) -> Ground {
+    if !selected { return plain() }
+    if p.mono { Ground { bg: terminal.Color.Default, attr: terminal.ATTR_REVERSE } } else { Ground { bg: p.sel, attr: terminal.ATTR_NONE } }
+}
+
+pub fn ink(c: terminal.Color, gr: Ground) -> terminal.Style { terminal.Style { fg: c, bg: gr.bg, attr: gr.attr } }
+pub fn ink_bold(c: terminal.Color, gr: Ground) -> terminal.Style { terminal.Style { fg: c, bg: gr.bg, attr: terminal.attr_with(gr.attr, terminal.ATTR_BOLD) } }
+pub fn ink_dim(p: Palette, gr: Ground) -> terminal.Style {
+    terminal.Style { fg: p.faint, bg: gr.bg, attr: if p.mono { terminal.attr_with(gr.attr, terminal.ATTR_DIM) } else { gr.attr } }
+}

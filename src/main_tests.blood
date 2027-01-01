@@ -1,0 +1,28 @@
+namespace bldstat
+
+test "an unknown command is a usage error that cannot drive the terminal" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty, FakeProbe, FakeProcs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        assert run("bstat", ["x\u{1b}[31m\ny"]) == 2
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("bstat: unknown command")
+        assert !err.contains("\u{1b}")
+        assert err.lines().len() == 1
+    }
+}
+
+test "help names the command that was typed" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty, FakeProbe, FakeProcs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        assert run("bstat", ["--help"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.starts_with("Usage: bstat")
+    }
+}
+
+test "only working commands are listed, and later ones say so" {
+    let text = help_text("bstat")
+    for later in ["record", "--export"] { assert !text.contains(later) }
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty, FakeProbe, FakeProcs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        assert run("bstat", ["record"]) == 2
+        assert run("bstat", ["-u", "1"]) == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("later release")
+    }
+}

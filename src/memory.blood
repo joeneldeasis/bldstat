@@ -1,0 +1,147 @@
+/// Memory figures from the kernel, and a container's limits on them. Everything is in bytes.
+namespace bldstat
+
+pub struct Memory {
+    pub total: u64,
+    pub used: u64,
+    pub free: u64,
+    pub shared: Option<u64> = .None,
+    pub buffers: Option<u64> = .None,
+    pub cache: u64 = 0,
+    pub available: u64,
+    /// The kernel has no such figure, so this one is worked out from page counts.
+    pub estimated: bool = false,
+    pub swap_total: u64 = 0,
+    pub swap_free: u64 = 0,
+    pub high_total: u64 = 0,
+    pub high_free: u64 = 0,
+    pub commit_limit: Option<u64> = .None,
+    pub committed: Option<u64> = .None,
+}
+
+pub fn Memory.swap_used(m: Memory) -> u64 { std.u64.saturating_sub(m.swap_total, m.swap_free) }
+pub fn Memory.buff_cache(m: Memory) -> u64 { std.u64.saturating_add(m.buffers ?? 0, m.cache) }
+
+/// Linux `/proc/meminfo`.
+pub fn parse_meminfo(text: str) -> Option<Memory> {
+    let b: [u8] = text
+    let total: u64 = procs.key_number(b, "MemTotal")?
+    let free: u64 = procs.key_number(b, "MemFree")?
+    // Old kernels do not report it, and some containers report more than the total.
+    let available: u64 = match procs.key_number(b, "MemAvailable") { .Some(a) => if a <= total { a } else { free }, .None => free }
+    .Some(Memory {
+        total, free, available, used: std.u64.saturating_sub(total, available),
+        shared: .Some(procs.key_number(b, "Shmem") ?? 0), buffers: .Some(procs.key_number(b, "Buffers") ?? 0),
+        cache: (procs.key_number(b, "Cached") ?? 0) + (procs.key_number(b, "SReclaimable") ?? 0),
+        swap_total: procs.key_number(b, "SwapTotal") ?? 0, swap_free: procs.key_number(b, "SwapFree") ?? 0,
+        high_total: procs.key_number(b, "HighTotal") ?? 0, high_free: procs.key_number(b, "HighFree") ?? 0,
+        commit_limit: procs.key_number(b, "CommitLimit"), committed: procs.key_number(b, "Committed_AS"),
+    })
+}
+
+/// The C layer's macOS page counts. macOS says nothing about how much could be handed out without
+/// swapping, so available memory is estimated from free, speculative and inactive pages.
+pub fn parse_darwin_memory(text: str) -> Option<Memory> {
+    let b: [u8] = text
+    let total: u64 = procs.key_number(b, "MemTotal")?
+    let free: u64 = procs.key_number(b, "MemFree")?
+    let sum: u64 = free + (procs.key_number(b, "Speculative") ?? 0) + (procs.key_number(b, "Inactive") ?? 0)
+    let available: u64 = std.num.min<u64>(sum, total)
+    .Some(Memory {
+        total, free, available, estimated: true, used: total - available, cache: procs.key_number(b, "FileBacked") ?? 0,
+        swap_total: procs.key_number(b, "SwapTotal") ?? 0, swap_free: procs.key_number(b, "SwapFree") ?? 0,
+    })
+}
+
+pub fn read_memory() -> Option<Memory> needs { std.sys.Fs, Probe } {
+    if Probe.snapshot(.Memory) is .Some(text) { return parse_darwin_memory(text) }
+    parse_meminfo(read_file("/proc/meminfo")?)
+}
+
+/// What a container allows. `None` where it sets no limit.
+pub struct Limits { pub memory: Option<Memory> = .None, pub cpu_hundredths: Option<u64> = .None }
+
+/// `path` and each directory above it, up to the top: a limit on any of them applies.
+priv fn ancestors(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: str = path.clone()
+    while at.len() > 1 {
+        out.push(at.clone())
+        let cut: u64 = loop (i: u64 = at.len()) { if i == 0 { break 0 }; if at.byte(i - 1) == '/' { break i - 1 }; continue(i - 1) }
+        at = at[0..cut].clone()
+    }
+    out.push("")
+    out
+}
+
+/// The path of this process's group for `controller`, or of the one v2 group when it is empty.
+pub fn cgroup_path(text: str, controller: str) -> Option<str> {
+    for line in text.lines() {
+        let part: Vec<str> = line.split(":")
+        if part.len() < 3 { continue }
+        let hit: bool = if controller == "" { part[0] == "0" && part[1] == "" } else { part[1].split(",").contains(controller) }
+        if hit { return .Some(line[part[0].len() + part[1].len() + 2..].clone()) }
+    }
+    .None
+}
+
+priv fn stat_value(text: str, key: str) -> Option<u64> {
+    for line in text.lines() { if line.starts_with("$key ") { return num(line[key.len() + 1..].trim()) } }
+    .None
+}
+
+priv fn number_in(path: str) -> Option<u64> needs { std.sys.Fs } { num(read_file(path)?.trim()) }
+
+/// The memory a group may use. Cache the kernel can drop at once counts as available.
+priv fn group_memory(host: Memory, limit: u64, current: u64, stat: str, swap: (u64, u64), names: (str, str)) -> Memory {
+    let (file, inactive) = names
+    let idle: u64 = std.num.min<u64>(stat_value(stat, inactive) ?? 0, current)
+    let used: u64 = std.num.min<u64>(current - idle, limit)
+    let (swap_total, swap_used) = swap
+    Memory {
+        total: limit, used, free: std.u64.saturating_sub(limit, current), available: limit - used, shared: stat_value(stat, "shmem"),
+        cache: (stat_value(stat, file) ?? 0) + (stat_value(stat, "slab_reclaimable") ?? 0),
+        swap_total: std.num.min<u64>(swap_total, host.swap_total),
+        swap_free: std.u64.saturating_sub(std.num.min<u64>(swap_total, host.swap_total), swap_used),
+    }
+}
+
+pub fn read_limits(host: Memory) -> Limits needs { std.sys.Fs } {
+    let out: Limits = Limits {}
+    let .Some(groups) = read_file("/proc/self/cgroup") else { return out }
+    let top: str = "/sys/fs/cgroup"
+    if cgroup_path(groups, "") is .Some(path) {
+        let smallest: u64 = host.total
+        for dir in ancestors(path) {
+            if number_in("$top$dir/memory.max") is .Some(limit) { if limit < smallest {
+                smallest = limit
+                let swap: (u64, u64) = (number_in("$top$dir/memory.swap.max") ?? host.swap_total, number_in("$top$dir/memory.swap.current") ?? 0)
+                out.memory = .Some(group_memory(host, limit, number_in("$top$dir/memory.current") ?? 0, read_file("$top$dir/memory.stat") ?? "", swap, ("file", "inactive_file")))
+            } }
+            let quota: Vec<str> = words((read_file("$top$dir/cpu.max") ?? "").trim())
+            if num_at(quota, 0) is .Some(us) { out.cpu_hundredths = tighter(out.cpu_hundredths, us, num_at(quota, 1) ?? 100_000) }
+        }
+        if out.memory is .Some(_) || out.cpu_hundredths is .Some(_) { return out }
+    }
+    // Version 1 keeps a tree per controller. Inside a container the group is mounted at the top.
+    for dir in [cgroup_path(groups, "memory") ?? "", ""] {
+        let base: str = if dir == "/" { "$top/memory" } else { "$top/memory$dir" }
+        let .Some(limit) = number_in("$base/memory.limit_in_bytes") else { continue }
+        if limit < host.total {
+            out.memory = .Some(group_memory(host, limit, number_in("$base/memory.usage_in_bytes") ?? 0, read_file("$base/memory.stat") ?? "", (host.swap_total, host.swap_used()), ("total_cache", "total_inactive_file")))
+        }
+        break
+    }
+    for dir in [cgroup_path(groups, "cpu") ?? "", ""] {
+        let base: str = if dir == "/" { "$top/cpu" } else { "$top/cpu$dir" }
+        if number_in("$base/cpu.cfs_quota_us") is .Some(quota) { out.cpu_hundredths = tighter(.None, quota, number_in("$base/cpu.cfs_period_us") ?? 100_000); break }
+    }
+    out
+}
+
+/// The smaller of `now` and `quota / period`, in hundredths of a core.
+priv fn tighter(now: Option<u64>, quota: u64, period: u64) -> Option<u64> {
+    if period == 0 { return now }
+    let cores: u64 = std.u64.saturating_mul(quota, 100) / period
+    match now { .Some(n) => .Some(std.num.min<u64>(n, cores)), .None => .Some(cores) }
+}

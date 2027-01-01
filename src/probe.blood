@@ -1,0 +1,169 @@
+/// The C layer in `native/`, behind `Probe`, a service tests can replace.
+namespace bldstat
+
+/// What a `Probe.snapshot` describes, numbered as in `native/common.h`.
+@derive(Copy, std.Eq, std.Show)
+pub enum Source { Mounts, Memory, Cpu, Disks, Net, DefaultIface, Power, Gpu }
+
+/// One filesystem's counts, in units of `unit` bytes.
+@derive(Copy, std.Eq, std.Show)
+pub struct FsUsage { pub unit: u64, pub blocks: u64, pub free: u64, pub avail: u64, pub files: u64, pub files_free: u64 }
+
+/// A filesystem as the live screen sees it: its last answer, and whether it has gone quiet.
+@derive(Copy, std.Eq, std.Show)
+pub struct FsPoll {
+    pub usage: Option<FsUsage>,
+    pub stale: bool,
+    /// It answered, with an error.
+    pub failed: bool = false,
+}
+
+/// What macOS keeps outside the process table.
+@derive(Copy)
+pub struct ProcExtra { pub virt: u64, pub priority: i64, pub nice: i64, pub read: u64, pub written: u64, pub io_known: bool }
+
+/// What macOS counts for one process beyond `ProcExtra`. Times are in nanoseconds.
+@derive(Copy)
+pub struct ProcDetail { pub user_ns: u64, pub system_ns: u64, pub faults: u64, pub page_ins: u64, pub threads: u64, pub files: u64 }
+
+/// Who this machine is, and the moment a report describes, in local time.
+pub struct Host {
+    pub system: str,
+    pub node: str,
+    pub release: str,
+    pub machine: str,
+    pub date: str,
+    pub clock: str,
+    /// Time since the machine started.
+    pub uptime_ns: u64,
+}
+
+pub service Probe {
+    /// macOS figures as text. `None` on Linux, where `/proc` holds them, and when reading fails.
+    fn snapshot(source: Source) -> Option<str>;
+    fn fs_usage(path: str) -> FsUsage fails { std.os.Errno };
+    /// Never waits: answers with the last measurement and starts the next on another thread.
+    fn fs_poll(path: str) -> FsPoll;
+    /// The mount point that holds `path`, on macOS. `None` on Linux, where the mount list answers it.
+    fn mount_point(path: str) -> Option<str>;
+    fn proc_extra(pid: u32) -> Option<ProcExtra>;
+    fn renice(pid: u32, nice: i32) fails { std.os.Errno };
+    fn proc_detail(pid: u32) -> Option<ProcDetail>;
+    fn host(unix_time: i64) -> Option<Host>;
+    /// Waits, and says whether Ctrl-C ended the wait.
+    fn pause(ns: u64) -> bool;
+    /// Whether `text` matches an extended regular expression. `None` when the pattern is not valid.
+    fn matches(pattern: str, text: str) -> Option<bool>;
+    /// The latest answer of `nvidia-smi`, without waiting for the next one.
+    fn nvidia() -> Option<str>;
+}
+
+pub shareable extern service Native {
+    fn bld_snapshot(kind: i32, mut buf: [u8]) -> i64 = "bld_snapshot";
+    fn bld_fs_usage(path: std.ffi.CStr, mut out: [u64]) -> i32 = "bld_fs_usage";
+    fn bld_fs_poll(path: std.ffi.CStr, mut out: [u64]) -> i32 = "bld_fs_poll";
+    fn bld_mount_point(path: std.ffi.CStr, mut buf: [u8]) -> i32 = "bld_mount_point";
+    fn bld_proc_extra(pid: i32, mut out: [u64]) -> i32 = "bld_proc_extra";
+    fn bld_renice(pid: i32, nice: i32) -> i32 = "bld_renice";
+    fn bld_proc_detail(pid: i32, mut out: [u64]) -> i32 = "bld_proc_detail";
+    fn bld_host(unix_time: i64, mut buf: [u8]) -> i64 = "bld_host";
+    fn bld_pause(ns: u64) -> i32 = "bld_pause";
+    fn bld_match(pattern: std.ffi.CStr, text: std.ffi.CStr) -> i32 = "bld_match";
+    fn bld_nvidia_poll(mut buf: [u8]) -> i64 = "bld_nvidia_poll";
+}
+
+priv fn source_number(source: Source) -> i32 {
+    match source { .Mounts => 0, .Memory => 1, .Cpu => 2, .Disks => 3, .Net => 4, .DefaultIface => 5, .Power => 6, .Gpu => 7 }
+}
+
+priv fn usage_from(out: [u64]) -> FsUsage {
+    FsUsage { unit: out[0], blocks: out[1], free: out[2], avail: out[3], files: out[4], files_free: out[5] }
+}
+
+/// The seven lines `bld_host` writes.
+pub fn parse_host(text: str) -> Option<Host> {
+    let l: Vec<str> = []
+    for line in text.lines() { l.push(line.clone()) }
+    if l.len() < 7 { return .None }
+    .Some(Host {
+        system: l[0].clone(), node: l[1].clone(), release: l[2].clone(), machine: l[3].clone(), date: l[4].clone(), clock: l[5].clone(),
+        uptime_ns: num(l[6])?,
+    })
+}
+
+pub layer SystemProbe: Probe needs { Native } {
+    fn snapshot(source: Source) -> Option<str> {
+        if std.os.target() is .Linux { return .None }
+        loop (cap: u64 = 16384) {
+            let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(cap)
+            let room: [u8] = buf.slice_mut(0, cap)
+            let got: i64 = Native.bld_snapshot(source_number(source), mut room)
+            if got < 0 { break .None }
+            let len: u64 = got.to_u64()
+            if len <= cap { break .Some(std.text.from_utf8_lossy(buf.view_of()[0..len])) }
+            if len > 16_777_216 { break .None }
+            continue(len + 4096)
+        }
+    }
+    fn fs_usage(path: str) -> FsUsage fails { std.os.Errno } {
+        let out: Vec<u64> = Vec.filled<u64>(6, 0)
+        let code: i32 = provide { std.mem.Arena } {
+            try { Native.bld_fs_usage(std.ffi.CStr.from_str(path)?, mut out) } catch { std.Malformed { .. } => std.os.EINVAL }
+        }
+        if code != 0 { fail std.os.Errno { code } }
+        usage_from(out)
+    }
+    fn fs_poll(path: str) -> FsPoll {
+        let out: Vec<u64> = Vec.filled<u64>(7, 0)
+        let code: i32 = provide { std.mem.Arena } {
+            try { Native.bld_fs_poll(std.ffi.CStr.from_str(path)?, mut out) } catch { std.Malformed { .. } => -1 }
+        }
+        FsPoll { usage: if code == 0 { .Some(usage_from(out)) } else { .None }, stale: out[6] != 0, failed: code != 0 && code != -2 }
+    }
+    fn mount_point(path: str) -> Option<str> {
+        let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(1024)
+        let room: [u8] = buf.slice_mut(0, 1024)
+        let code: i32 = provide { std.mem.Arena } {
+            try { Native.bld_mount_point(std.ffi.CStr.from_str(path)?, mut room) } catch { std.Malformed { .. } => -1 }
+        }
+        if code != 0 { return .None }
+        let b: [u8] = buf.view_of()
+        let end: u64 = for i in 0..b.len() { if b[i] == 0 { break i } } else { b.len() }
+        .Some(std.text.from_utf8_lossy(b[0..end]))
+    }
+    fn proc_extra(pid: u32) -> Option<ProcExtra> {
+        let out: Vec<u64> = Vec.filled<u64>(6, 0)
+        if Native.bld_proc_extra(pid.to_i32(), mut out) != 0 { return .None }
+        .Some(ProcExtra { virt: out[0], priority: out[1].to_i64(), nice: out[2].to_i64(), read: out[3], written: out[4], io_known: out[5] != 0 })
+    }
+    fn renice(pid: u32, nice: i32) fails { std.os.Errno } {
+        let code: i32 = Native.bld_renice(pid.to_i32(), nice)
+        if code != 0 { fail std.os.Errno { code } }
+    }
+    fn proc_detail(pid: u32) -> Option<ProcDetail> {
+        let out: Vec<u64> = Vec.filled<u64>(7, 0)
+        if Native.bld_proc_detail(pid.to_i32(), mut out) != 0 { return .None }
+        .Some(ProcDetail { user_ns: out[0], system_ns: out[1], faults: out[2], page_ins: out[3], threads: out[4], files: out[5] })
+    }
+    fn host(unix_time: i64) -> Option<Host> {
+        let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(2048)
+        let room: [u8] = buf.slice_mut(0, 2048)
+        let got: i64 = Native.bld_host(unix_time, mut room)
+        if got < 0 { return .None }
+        parse_host(std.text.from_utf8_lossy(buf.view_of()[0..got.to_u64()]))
+    }
+    fn pause(ns: u64) -> bool { Native.bld_pause(ns) != 0 }
+    fn matches(pattern: str, text: str) -> Option<bool> {
+        let code: i32 = provide { std.mem.Arena } {
+            try { Native.bld_match(std.ffi.CStr.from_str(pattern)?, std.ffi.CStr.from_str(text)?) } catch { std.Malformed { .. } => -1 }
+        }
+        if code < 0 { .None } else { .Some(code == 1) }
+    }
+    fn nvidia() -> Option<str> {
+        let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
+        let room: [u8] = buf.slice_mut(0, 4096)
+        let got: i64 = Native.bld_nvidia_poll(mut room)
+        if got < 0 { return .None }
+        .Some(std.text.from_utf8_lossy(buf.view_of()[0..got.to_u64()]))
+    }
+}

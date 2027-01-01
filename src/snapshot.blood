@@ -1,0 +1,100 @@
+/// One look at the machine as plain text or JSON, for pipes and scripts.
+namespace bldstat
+
+priv fn rate(v: Option<u64>) -> str { speed_str(v, false) }
+
+pub fn render_plain(s: Screen, top: u64) -> str {
+    let out: str = ""
+    let (tasks, running): (u64, u64) = (0, 0)
+    for r in s.rows { tasks += 1; if r.state is .Running { running += 1 } }
+    let load: str = match s.load { .Some(l) => "${hundredths_str(l.0)} ${hundredths_str(l.1)} ${hundredths_str(l.2)}", .None => "-" }
+    out.push("Load   $load   up ${uptime_str(s.uptime)}   $tasks tasks, $running running\n")
+    out.push("CPU    ${match s.rates.cpu { .Some(t) => "${tenths_str(t)}%", .None => "-" }} of ${s.rates.cores.len()} cores\n")
+    if s.memory is .Some(m) {
+        out.push("Mem    ${bytes_str(m.used)} used of ${bytes_str(m.total)}, ${bytes_str(m.available)} available${if m.estimated { " (estimate)" } else { "" }}\n")
+        out.push("Swap   ${bytes_str(m.swap_used())} used of ${bytes_str(m.swap_total)}\n")
+    }
+    if s.limits.memory is .Some(m) { out.push("Limit  ${bytes_str(m.used)} used of ${bytes_str(m.total)} allowed in this container\n") }
+    for h in headline(s.volumes) {
+        let v: Volume = s.volumes[h.1]
+        out.push("Disk   ${terminal.sanitize_visible(h.0)}  ${match v.row.percent() { .Some(p) => "$p% used, ${bytes_str(v.row.avail ?? 0)} free", .None => v.trouble() ?? "-" }}\n")
+    }
+    for d in s.rates.disks { out.push("I/O    ${terminal.sanitize_visible(d.name)}  read ${rate(d.read)}  write ${rate(d.write)}${match d.busy_tenths { .Some(b) => "  busy ${tenths_str(b)}%", .None => "" }}\n") }
+    for g in s.hardware.gpus { out.push("GPU    ${terminal.sanitize_visible(g.name)}${match g.busy_percent { .Some(b) => "  busy $b%", .None => "" }}  ${g.note()}\n") }
+    for b in s.hardware.batteries { out.push("Power  battery ${b.percent}%  ${b.note()}\n") }
+    if s.iface() is .Some(i) {
+        let n: NetRate = s.rates.nets[i]
+        out.push("Net    ${terminal.sanitize_visible(n.name)}  down ${rate(n.rx)}  up ${rate(n.tx)}  since boot ${bytes_str(n.rx_total)} down, ${bytes_str(n.tx_total)} up\n")
+    }
+    out.push("\n    PID USER          NI   RES S   CPU%  MEM%      TIME+ COMMAND\n")
+    for k in 0..(if top == 0 { s.lines.len() } else { std.num.min<u64>(top, s.lines.len()) }) {
+        let r: procs.Row = s.rows[s.lines[k].row]
+        let nice: str = match r.nice { .Some(n) => "$n", .None => "-" }
+        let (res, cpu, mem, time): (str, str, str, str) = if r.known { (bytes_str(r.rss_bytes), tenths_str(r.cpu_tenths), tenths_str(r.mem_tenths), cpu_time_str(r.cpu_ns)) } else { ("-", "-", "-", "-") }
+        out.push("${pad("${r.pid}", 7, true)} ${pad(terminal.sanitize_visible(r.user), 12, false)} ${pad(nice, 3, true)} ${pad(res, 5, true)} ${std.text.from_utf8_lossy([r.state.letter()])} ${pad(cpu, 6, true)} ${pad(mem, 5, true)} ${pad(time, 10, true)} ${terminal.sanitize_visible(command_of(r))}\n")
+    }
+    out
+}
+
+priv fn tenths_json(v: Option<u64>) -> str { match v { .Some(t) => tenths_str(t), .None => "null" } }
+priv fn hundredths_json(v: Option<u64>) -> str { match v { .Some(t) => hundredths_str(t), .None => "null" } }
+priv fn signed_json(v: Option<i64>) -> str { match v { .Some(n) => "$n", .None => "null" } }
+
+pub fn net_json(n: NetRate, follows: bool) -> str {
+    let out: str = "{\"name\":${json_str(n.name)},\"received_bytes\":${n.rx_total},\"sent_bytes\":${n.tx_total}"
+    out.push(",\"received_bytes_per_second\":${json_num(n.rx)},\"sent_bytes_per_second\":${json_num(n.tx)}")
+    out.push(",\"received_packets_per_second\":${json_num(n.rx_packets)},\"sent_packets_per_second\":${json_num(n.tx_packets)}")
+    out.push(",\"errors\":${n.errors},\"drops\":${n.drops},\"physical\":${n.physical},\"default\":$follows}")
+    out
+}
+
+/// Joins `items` as a JSON array, one to a line.
+pub fn json_list(items: [str]) -> str {
+    let out: str = "["
+    for i in 0..items.len() { out.push(if i == 0 { "\n    " } else { ",\n    " }); out.push(items[i]) }
+    out.push(if items.len() == 0 { "]" } else { "\n  ]" })
+    out
+}
+
+pub fn render_json(s: Screen, top: u64) -> str {
+    let out: str = "{\n  \"uptime_seconds\":${s.uptime},\n  \"load\":"
+    out.push(match s.load { .Some(l) => "[${hundredths_str(l.0)},${hundredths_str(l.1)},${hundredths_str(l.2)}]", .None => "null" })
+    let cores: str = ""
+    for i in 0..s.rates.cores.len() { if i > 0 { cores.push(",") }; cores.push(tenths_json(s.rates.cores[i])) }
+    out.push(",\n  \"cpu_percent\":${tenths_json(s.rates.cpu)},\n  \"core_percent\":[$cores]")
+    out.push(",\n  \"memory\":${match s.memory { .Some(m) => mem_json(m, "host").trim().clone(), .None => "null" }}")
+    out.push(",\n  \"container_memory\":${match s.limits.memory { .Some(m) => mem_json(m, "container").trim().clone(), .None => "null" }}")
+    out.push(",\n  \"container_cpus\":${hundredths_json(s.limits.cpu_hundredths)}")
+    out.push(",\n  \"pressure_percent\":{\"cpu\":${hundredths_json(s.pressure.cpu)},\"memory\":${hundredths_json(s.pressure.memory)},\"io\":${hundredths_json(s.pressure.io)}}")
+    let volumes: Vec<DiskRow> = []
+    for v in s.volumes { volumes.push(v.row.clone()) }
+    out.push(",\n  \"filesystems\":${disk_json(volumes).trim()}")
+    let disks: Vec<str> = []
+    for d in s.rates.disks { disks.push("{\"name\":${json_str(d.name)},\"read_bytes_per_second\":${json_num(d.read)},\"write_bytes_per_second\":${json_num(d.write)},\"busy_percent\":${tenths_json(d.busy_tenths)}}") }
+    out.push(",\n  \"disks\":${json_list(disks)}")
+    let gpus: Vec<str> = []
+    for g in s.hardware.gpus { gpus.push("{\"name\":${json_str(g.name)},\"busy_percent\":${json_num(g.busy_percent)},\"memory_used_bytes\":${json_num(g.used_bytes)},\"memory_total_bytes\":${json_num(g.total_bytes)},\"mhz\":${json_num(g.mhz)}}") }
+    out.push(",\n  \"gpus\":${json_list(gpus)}")
+    let batteries: Vec<str> = []
+    for b in s.hardware.batteries {
+        let state: str = match b.state { .Charging => "\"charging\"", .Discharging => "\"discharging\"", .Plugged => "\"plugged\"", .Unknown => "null" }
+        batteries.push("{\"percent\":${b.percent},\"state\":$state,\"minutes\":${json_num(b.minutes)}}")
+    }
+    out.push(",\n  \"batteries\":${json_list(batteries)}")
+    let nets: Vec<str> = []
+    let main: Option<u64> = s.iface()
+    for i in 0..s.rates.nets.len() { nets.push(net_json(s.rates.nets[i], main == .Some(i))) }
+    out.push(",\n  \"network\":${json_list(nets)}")
+    let list: Vec<str> = []
+    for k in 0..(if top == 0 { s.lines.len() } else { std.num.min<u64>(top, s.lines.len()) }) {
+        let r: procs.Row = s.rows[s.lines[k].row]
+        let one: str = "{\"pid\":${r.pid},\"ppid\":${r.ppid},\"user\":${json_str(r.user)},\"state\":${json_str(r.state.name())},\"priority\":${signed_json(r.priority)},\"nice\":${signed_json(r.nice)}"
+        one.push(if r.known { ",\"cpu_percent\":${tenths_str(r.cpu_tenths)},\"memory_percent\":${tenths_str(r.mem_tenths)},\"resident_bytes\":${r.rss_bytes},\"cpu_seconds\":${hundredths_str(r.cpu_ns / 10_000_000)},\"threads\":${r.threads}" }
+            else { ",\"cpu_percent\":null,\"memory_percent\":null,\"resident_bytes\":null,\"cpu_seconds\":null,\"threads\":null" })
+        one.push(",\"virtual_bytes\":${json_num(r.virt)},\"read_bytes_per_second\":${json_num(r.read_rate)},\"write_bytes_per_second\":${json_num(r.write_rate)}")
+        one.push(",\"start_time\":${r.start_unix},\"name\":${json_str(r.name)},\"command\":${json_str(command_of(r))}}")
+        list.push(one)
+    }
+    out.push(",\n  \"processes\":${json_list(list)}\n}\n")
+    out
+}

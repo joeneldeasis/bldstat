@@ -1,0 +1,398 @@
+// The cursor tracking and the checks before a signal are adapted from apps/bpm in
+// anomalyco/blood v0.0.30 (MIT). See THIRD-PARTY-NOTICES.md.
+/// What the live screen holds and what each key does to it. Pure, so tests drive it without a
+/// terminal: `Screen.on_event` turns a key into an `Act`, and `paint` draws the result.
+namespace bldstat
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Tab { Processes, Disks, Network, System }
+
+pub const TABS: [Tab; 4] = [.Processes, .Disks, .Network, .System]
+
+/// What is open over the list. A process is named by pid and start time together, because a pid
+/// alone may come to mean another process.
+@derive(Copy, std.Eq, std.Show)
+pub enum Modal {
+    None,
+    Search,
+    Filter,
+    Help,
+    Sort { choice: u64 },
+    User { choice: u64 },
+    Signal { pid: u32, start: procs.StartTime, choice: u64 },
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Tone { Info, Error }
+
+/// What a key asks the loop to do beyond repainting.
+@derive(Copy, std.Eq, std.Show)
+pub enum Act {
+    Stay,
+    Quit,
+    /// Read again now, because what should be read has changed.
+    Reload,
+    Send { pid: u32, start: procs.StartTime, sig: procs.Signal },
+    Renice { pid: u32, start: procs.StartTime, nice: i32 },
+}
+
+/// Smaller windows show a note instead, and cannot confirm a signal.
+pub const MIN_COLS: u64 = 40
+pub const MIN_ROWS: u64 = 10
+
+pub const HISTORY: u64 = 512
+
+pub struct Screen {
+    pub view: ViewOpts = ViewOpts {},
+    pub threads: bool = false,
+    pub rows: Vec<procs.Row> = [],
+    pub lines: Vec<Line> = [],
+    pub cursor: u64 = 0,
+    pub scroll: u64 = 0,
+    /// The process the user moved to, which the cursor follows as the list changes.
+    pub sel: Option<u32> = .None,
+    pub modal: Modal = .None,
+    pub query: str = "",
+    pub status: Option<(str, Tone)> = .None,
+    pub tab: Tab = .Processes,
+    /// First line shown on the tabs other than the process list.
+    pub offset: u64 = 0,
+    pub width: u64 = 80,
+    pub height: u64 = 24,
+    pub pal: Palette = palette_dark(),
+    pub home: str = "",
+    pub bits: bool = false,
+    pub rates: Rates = Rates {},
+    pub memory: Option<Memory> = .None,
+    pub limits: Limits = Limits {},
+    /// In a container, show the host's memory instead of the container's own.
+    pub show_host: bool = false,
+    pub pressure: Pressure = Pressure { cpu: .None, memory: .None, io: .None },
+    pub volumes: Vec<Volume> = [],
+    pub hardware: Hardware = Hardware {},
+    pub load: Option<(u64, u64, u64)> = .None,
+    pub uptime: u64 = 0,
+    /// The interface picked with `n` or in the settings; `None` follows the default route.
+    pub picked_iface: Option<str> = .None,
+    pub default_iface: Option<str> = .None,
+    /// Speeds of the followed interface, oldest first.
+    pub rx_past: Vec<u64> = [],
+    pub tx_past: Vec<u64> = [],
+}
+
+/// Everything one refresh brings.
+pub struct Update {
+    pub rows: Vec<procs.Row>,
+    pub rates: Rates,
+    pub memory: Option<Memory>,
+    pub limits: Limits,
+    pub pressure: Pressure,
+    pub volumes: Vec<Volume>,
+    pub hardware: Hardware,
+    pub load: Option<(u64, u64, u64)>,
+    pub uptime: u64,
+    pub default_iface: Option<str>,
+}
+
+/// The index in `rates.nets` of the interface the screen follows.
+pub fn Screen.iface(s: Screen) -> Option<u64> {
+    main_iface(s.rates.nets, match s.picked_iface { .Some(n) => .Some(n.clone()), .None => match s.default_iface { .Some(n) => .Some(n.clone()), .None => .None } })
+}
+
+priv fn iface_name(s: Screen) -> str { match s.iface() { .Some(i) => s.rates.nets[i].name.clone(), .None => "" } }
+
+pub fn Screen.apply(mut s: Screen, move u: Update) {
+    let Update { rows, rates, memory, limits, pressure, volumes, hardware, load, uptime, default_iface } = u
+    let before: str = iface_name(s)
+    s.rows = rows; s.rates = rates; s.memory = memory; s.limits = limits; s.pressure = pressure
+    s.volumes = volumes; s.hardware = hardware; s.load = load; s.uptime = uptime; s.default_iface = default_iface
+    if before != iface_name(s) { s.rx_past.clear(); s.tx_past.clear() }
+    if s.iface() is .Some(i) {
+        if s.rates.nets[i].rx is .Some(rx) { s.rx_past.push(rx) }
+        if s.rates.nets[i].tx is .Some(tx) { s.tx_past.push(tx) }
+        if s.rx_past.len() > HISTORY { s.rx_past = s.rx_past[1..].to_vec() }
+        if s.tx_past.len() > HISTORY { s.tx_past = s.tx_past[1..].to_vec() }
+    }
+    s.rearrange()
+}
+
+/// How many list lines the window has room for.
+pub fn Screen.page(s: Screen) -> u64 {
+    let top: u64 = header_height(s) + 2
+    if s.height > top + 1 { s.height - top - 1 } else { 1 }
+}
+
+priv fn follow(mut s: Screen) {
+    let page: u64 = s.page()
+    let n: u64 = s.lines.len()
+    if s.cursor < s.scroll { s.scroll = s.cursor }
+    if s.cursor >= s.scroll + page { s.scroll = s.cursor + 1 - page }
+    if n <= page { s.scroll = 0 } else if s.scroll > n - page { s.scroll = n - page }
+}
+
+pub fn Screen.cursor_row(s: Screen) -> Option<u64> {
+    if s.cursor < s.lines.len() { .Some(s.lines[s.cursor].row) } else { .None }
+}
+
+priv fn cursor_pid(s: Screen) -> Option<u32> { match s.cursor_row() { .Some(i) => .Some(s.rows[i].pid), .None => .None } }
+
+priv fn pin(mut s: Screen, k: u64) {
+    s.cursor = k
+    s.sel = cursor_pid(s)
+    follow(mut s)
+}
+
+/// Lists the rows again and puts the cursor back on its process, or as near as the list allows.
+pub fn Screen.rearrange(mut s: Screen) {
+    s.lines = arrange(s.rows, s.view)
+    let n: u64 = s.lines.len()
+    let found: Option<u64> = match s.sel {
+        .Some(pid) => for k in 0..n { if s.rows[s.lines[k].row].pid == pid { break .Some(k) } } else { .None },
+        .None => .None,
+    }
+    s.cursor = match found {
+        .Some(k) => k,
+        .None => if s.sel is .None || n == 0 { 0 } else if s.cursor >= n { n - 1 } else { s.cursor },
+    }
+    if s.sel is .Some(_) && found is .None { s.sel = cursor_pid(s) }
+    follow(mut s)
+}
+
+pub fn Screen.resize(mut s: Screen, cols: u64, rows: u64) { s.width = cols; s.height = rows; follow(mut s) }
+
+priv fn step(mut s: Screen, delta: i64) {
+    if s.tab is .Processes {
+        let n: u64 = s.lines.len()
+        if n == 0 { return }
+        let at: i64 = s.cursor.to_i64() + delta
+        pin(mut s, if at < 0 { 0 } else { std.num.min<u64>(at.to_u64(), n - 1) })
+    } else {
+        let at: i64 = s.offset.to_i64() + delta
+        s.offset = if at < 0 { 0 } else { std.num.min<u64>(at.to_u64(), std.u64.saturating_sub(body_lines(s), 1)) }
+    }
+}
+
+pub fn say(mut s: Screen, move text: str, tone: Tone) { s.status = .Some((text, tone)) }
+
+/// Every user with a listed process, in order, for the user menu.
+pub fn users_shown(s: Screen) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in s.rows { if !out.contains(r.user) { out.push(r.user.clone()) } }
+    out.sort()
+    out
+}
+
+/// Opens the signal menu, or changes the nice value, for the process under the cursor. A thread
+/// stands for its process: signals and priorities are not sent to one thread behind your back.
+priv fn target(mut s: Screen) -> Option<procs.Row> {
+    if !(s.tab is .Processes) { return .None }
+    // Pin first, so a refresh that re-sorts cannot slide another process under the cursor.
+    pin(mut s, s.cursor)
+    let r: procs.Row = s.rows[s.cursor_row()?].clone()
+    if r.kind is .Thread { r.pid = r.ppid }
+    .Some(r)
+}
+
+priv fn renice(mut s: Screen, delta: i64) -> Act {
+    let .Some(r) = target(mut s) else { return .Stay }
+    let .Some(now) = r.nice else { say(mut s, move "nice value of ${r.pid} is not visible to you", .Error); return .Stay }
+    let next: i64 = now + delta
+    if next < -20 || next > 20 { return .Stay }
+    .Renice { pid: r.pid, start: r.start(), nice: next.to_i32() }
+}
+
+priv fn set_sort(mut s: Screen, key: SortKey) {
+    if s.view.sort == key { s.view.reverse = !s.view.reverse } else { s.view.sort = key; s.view.reverse = false }
+    s.rearrange()
+}
+
+/// Moves the cursor to the next line that matches the search, wrapping. `from` is how far past
+/// the cursor to start: 0 while typing, 1 for "next".
+priv fn find_next(mut s: Screen, from: u64) {
+    let n: u64 = s.lines.len()
+    if n == 0 || s.query.len() == 0 { return }
+    let needle: str = std.text.ascii_lower_str(s.query)
+    for d in from..n + from {
+        let k: u64 = (s.cursor + d) % n
+        if matches(s.rows[s.lines[k].row], needle) { pin(mut s, k); return }
+    }
+    say(mut s, move "nothing matches \"${terminal.sanitize_visible(s.query)}\"", .Error)
+}
+
+priv fn next_iface(mut s: Screen) {
+    let n: u64 = s.rates.nets.len()
+    if n == 0 { return }
+    let i: u64 = match s.iface() { .Some(i) => (i + 1) % n, .None => 0 }
+    s.picked_iface = .Some(s.rates.nets[i].name.clone())
+    s.rx_past.clear()
+    s.tx_past.clear()
+}
+
+priv fn key_of(ev: terminal.Event) -> Option<(u32, u8)> {
+    match ev {
+        terminal.Event.Key { code, mods, kind, .. } => if kind == terminal.KEY_RELEASE { .None } else { .Some((code, mods)) },
+        _ => .None,
+    }
+}
+
+priv fn fkey(n: u32) -> u32 { terminal.KEY_F1 + n - 1 }
+
+pub fn Screen.on_event(mut s: Screen, ev: terminal.Event) -> Act {
+    if ev is terminal.Event.Mouse { kind, col, row, button, .. } { on_mouse(mut s, kind, col.to_u64(), row.to_u64(), button.to_u64()); return .Stay }
+    if ev is terminal.Event.Background { light, .. } {
+        if !s.pal.mono { s.pal = if light { palette_light() } else { palette_dark() } }
+        return .Stay
+    }
+    let .Some(key) = key_of(ev) else { return .Stay }
+    let (code, mods) = key
+    if (mods & terminal.MOD_CTRL) != 0 && (code == 'c' || code == 3) { return .Quit }
+    if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER | terminal.MOD_META | terminal.MOD_HYPER)) != 0 { return .Stay }
+    // Nothing may be confirmed on a menu the window has no room to show.
+    if (s.width < MIN_COLS || s.height < MIN_ROWS) && !(s.modal is .None) { s.modal = .None; return .Stay }
+    match s.modal {
+        .None => list_key(mut s, code),
+        .Help => { s.modal = .None; .Stay },
+        .Search | .Filter => { text_key(mut s, code); .Stay },
+        .Sort { choice } => {
+            match menu_key(code, choice, SORT_KEYS.len()) {
+                .Move { to } => s.modal = .Sort { choice: to }, .Close => s.modal = .None, .Ignore => (),
+                .Pick => { s.modal = .None; s.view.sort = SORT_KEYS[choice]; s.view.reverse = false; s.rearrange() },
+            }
+            .Stay
+        },
+        .User { choice } => {
+            let users: Vec<str> = users_shown(s)
+            match menu_key(code, choice, users.len() + 1) {
+                .Move { to } => s.modal = .User { choice: to }, .Close => s.modal = .None, .Ignore => (),
+                .Pick => { s.modal = .None; s.view.user = if choice == 0 || choice > users.len() { .None } else { .Some(users[choice - 1].clone()) }; s.rearrange() },
+            }
+            .Stay
+        },
+        .Signal { pid, start, choice } => {
+            match menu_key(code, choice, procs.SIGNALS.len()) {
+                .Move { to } => { s.modal = .Signal { pid, start, choice: to }; .Stay },
+                .Close => { s.modal = .None; .Stay },
+                .Ignore => .Stay,
+                .Pick => { s.modal = .None; .Send { pid, start, sig: procs.SIGNALS[choice] } },
+            }
+        },
+    }
+}
+
+@derive(Copy, std.Eq, std.Show)
+priv enum Pick { Ignore, Move { to: u64 }, Close, Pick }
+
+priv fn menu_key(code: u32, choice: u64, n: u64) -> Pick {
+    if n == 0 || code == terminal.KEY_ESCAPE || code == 'q' { return .Close }
+    if code == terminal.KEY_UP || code == 'k' { return .Move { to: (choice + n - 1) % n } }
+    if code == terminal.KEY_DOWN || code == 'j' || code == terminal.KEY_TAB { return .Move { to: (choice + 1) % n } }
+    if code == terminal.KEY_HOME { return .Move { to: 0 } }
+    if code == terminal.KEY_END { return .Move { to: n - 1 } }
+    if code == terminal.KEY_ENTER { .Pick } else { .Ignore }
+}
+
+/// `text` without its last character.
+priv fn shorten(text: str) -> str {
+    let cut: u64 = loop (i: u64 = text.len()) { if i == 0 { break 0 }; if text.is_char_boundary(i - 1) { break i - 1 }; continue(i - 1) }
+    text[0..cut].clone()
+}
+
+priv fn text_key(mut s: Screen, code: u32) {
+    let filtering: bool = s.modal is .Filter
+    let text: str = if filtering { s.view.filter.clone() } else { s.query.clone() }
+    if code == terminal.KEY_ENTER { s.modal = .None; return }
+    if code == terminal.KEY_ESCAPE { text = ""; s.modal = .None }
+    else if !filtering && code == fkey(3) { find_next(mut s, 1); return }
+    else if code == terminal.KEY_BACKSPACE { text = shorten(text) }
+    else if code >= 0x20 && code != 0x7F && code < 0x110000 && (code < 0xD800 || code > 0xF8FF) && !terminal.is_term_hazard(code) { text.push_char(std.text.Char(code)) }
+    else { return }
+    s.status = .None
+    if filtering { s.view.filter = text; s.rearrange() } else { s.query = text; find_next(mut s, 0) }
+}
+
+priv fn open_tab(mut s: Screen, tab: Tab) { s.tab = tab; s.offset = 0 }
+
+priv fn tab_index(t: Tab) -> u64 { for i in 0..TABS.len() { if TABS[i] == t { break i } } else { 0 } }
+
+priv fn list_key(mut s: Screen, code: u32) -> Act {
+    let page: i64 = s.page().to_i64()
+    if code == terminal.KEY_ESCAPE {
+        if s.status is .Some(_) { s.status = .None }
+        else if s.view.filter.len() > 0 || s.view.user is .Some(_) { s.view.filter = ""; s.view.user = .None; s.rearrange() }
+        return .Stay
+    }
+    s.status = .None
+    if code == 'q' || code == fkey(10) { return .Quit }
+    if code == fkey(1) || code == '?' || code == 'h' { s.modal = .Help }
+    else if code == terminal.KEY_TAB { open_tab(mut s, TABS[(tab_index(s.tab) + 1) % TABS.len()]) }
+    else if code >= '1' && code <= '4' { open_tab(mut s, TABS[(code - '1').to_u64()]) }
+    else if code == terminal.KEY_UP || code == 'k' { step(mut s, -1) }
+    else if code == terminal.KEY_DOWN || code == 'j' { step(mut s, 1) }
+    else if code == terminal.KEY_PAGE_UP { step(mut s, -page) }
+    else if code == terminal.KEY_PAGE_DOWN || code == ' ' { step(mut s, page) }
+    else if code == terminal.KEY_HOME || code == 'g' { s.cursor = 0; s.sel = .None; s.offset = 0; follow(mut s) }
+    else if code == terminal.KEY_END || code == 'G' { step(mut s, 1_000_000) }
+    else if code == 'n' { next_iface(mut s) }
+    else if code == 'c' {
+        if s.limits.memory is .Some(_) { s.show_host = !s.show_host } else { say(mut s, move "no container memory limit here", .Info) }
+    }
+    else if !(s.tab is .Processes) { return .Stay }
+    else if code == fkey(3) || code == '/' { if code == fkey(3) && s.query.len() > 0 { find_next(mut s, 1) } else { s.query = ""; s.modal = .Search } }
+    else if code == fkey(4) || code == '\\' { s.modal = .Filter }
+    else if code == fkey(5) || code == 't' { s.view.layout = if s.view.layout is .Flat { .Tree } else { .Flat }; s.rearrange() }
+    else if code == fkey(6) || code == '>' || code == '.' { s.modal = .Sort { choice: for i in 0..SORT_KEYS.len() { if SORT_KEYS[i] == s.view.sort { break i } } else { 0 } } }
+    else if code == 'P' { set_sort(mut s, .Cpu) }
+    else if code == 'M' { set_sort(mut s, .Mem) }
+    else if code == 'T' { set_sort(mut s, .Time) }
+    else if code == 'N' { set_sort(mut s, .Pid) }
+    else if code == 'I' { s.view.reverse = !s.view.reverse; s.rearrange() }
+    else if code == 'u' { s.modal = .User { choice: 0 } }
+    else if code == 'K' { s.view.kernel = if s.view.kernel is .Hide { .Show } else { .Hide }; s.rearrange() }
+    else if code == 'H' {
+        if std.os.target() is .Linux { s.threads = !s.threads; return .Reload }
+        say(mut s, move "threads are only listed on Linux", .Info)
+    }
+    else if code == fkey(7) || code == '[' { return renice(mut s, -1) }
+    else if code == fkey(8) || code == ']' { return renice(mut s, 1) }
+    else if code == fkey(9) || code == 'x' || code == terminal.KEY_DELETE {
+        if target(mut s) is .Some(r) { s.modal = .Signal { pid: r.pid, start: r.start(), choice: 0 } }
+    }
+    .Stay
+}
+
+priv fn on_mouse(mut s: Screen, kind: u8, col: u64, row: u64, button: u64) {
+    if !(s.modal is .None) { return }
+    if kind == terminal.MOUSE_SCROLL_UP { step(mut s, -3) }
+    else if kind == terminal.MOUSE_SCROLL_DOWN { step(mut s, 3) }
+    else if kind == terminal.MOUSE_PRESS && button == 0 {
+        let top: u64 = header_height(s)
+        if row == top {
+            for t in TABS { let (x, w): (u64, u64) = tab_span(t); if col >= x && col < x + w { open_tab(mut s, t); return } }
+        } else if s.tab is .Processes && row >= top + 2 && row < top + 2 + s.page() {
+            let k: u64 = s.scroll + row - top - 2
+            if k < s.lines.len() { pin(mut s, k) }
+        }
+    }
+}
+
+// ── acting on a process ──
+
+pub const NOTHING_SENT: str = "that process has exited; nothing was done"
+
+priv fn why(code: i32) -> str {
+    if code == std.os.EPERM || code == std.os.EACCES { "not permitted" } else if code == std.os.ESRCH { "no such process" } else { std.os.Errno { code }.message() }
+}
+
+/// Signals `pid` only if it is still the process that started at `start`, read fresh.
+pub fn send_checked(pid: u32, start: procs.StartTime, sig: procs.Signal) -> (str, Tone) needs { procs.Procs } {
+    if procs.Procs.start_time(pid) != .Some(start) { return (NOTHING_SENT, .Error) }
+    let code: i32 = try { procs.Procs.signal(pid, sig)?; 0 } catch { std.os.Errno { code } => code }
+    if code == 0 { ("sent ${sig.name()} to $pid", .Info) } else { ("cannot send ${sig.name()} to $pid: ${why(code)}", .Error) }
+}
+
+/// Renices `pid` under the same check.
+pub fn renice_checked(pid: u32, start: procs.StartTime, nice: i32) -> (str, Tone) needs { procs.Procs } {
+    if procs.Procs.start_time(pid) != .Some(start) { return (NOTHING_SENT, .Error) }
+    let code: i32 = try { procs.Procs.renice(pid, nice)?; 0 } catch { std.os.Errno { code } => code }
+    if code == 0 { ("nice value of $pid is now $nice", .Info) } else { ("cannot set nice value of $pid to $nice: ${why(code)}", .Error) }
+}

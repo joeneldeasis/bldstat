@@ -1,0 +1,116 @@
+/// `bstat net`: traffic on each network interface.
+namespace bldstat
+
+/// Show network traffic: speed now, and totals since the machine started.
+@derive(cli.Command)
+pub struct NetCli {
+    /// Keep showing the speed of one interface until Ctrl-C
+    @cli.Command(short: "l") pub live: bool,
+    /// Which interface to show
+    @cli.Command(short: "i", long: "iface", value_name: "NAME") pub iface: Option<str>,
+    /// Show speeds in bits instead of bytes
+    pub bits: bool,
+    /// With --live, stop after N lines
+    @cli.Command(value_name: "N") pub count: Option<u64>,
+    /// List the interfaces
+    pub iflist: bool,
+    /// Print JSON
+    pub json: bool,
+    /// Kept for traffic by the hour, which is what vnstat's -h shows.
+    @cli.Command(short: "h", hidden: true) pub hours: bool,
+}
+
+priv const GAP_MS: u64 = 1000
+
+pub fn render_net(nets: [NetRate], main: Option<u64>, bits: bool) -> str {
+    let w: u64 = 9
+    for n in nets { w = std.num.max<u64>(w, n.name.str_width()) }
+    let out: str = "${pad("Interface", w, false)}        Down          Up    Received        Sent\n"
+    for i in 0..nets.len() {
+        let n: NetRate = nets[i]
+        out.push("${pad(terminal.sanitize_visible(n.name), w, false)} ${pad(speed_str(n.rx, bits), 11, true)} ${pad(speed_str(n.tx, bits), 11, true)} ${pad(bytes_str(n.rx_total), 11, true)} ${pad(bytes_str(n.tx_total), 11, true)}${if main == .Some(i) { "  *" } else { "" }}\n")
+    }
+    out.push("\n* carries internet traffic. Received and sent count from when the machine started.\n")
+    out
+}
+
+pub fn run_net(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Probe, std.sys.Env } {
+    for a in args {
+        match a {
+            "-5" | "-h" | "-hg" | "-d" | "-m" | "-y" | "-t" | "-b" | "-e" | "-s" => {
+                std.sys.Stdio.eprintln("$name net: traffic by hour, day, month or year comes in a later release; '$name net --help' lists what works now")
+                return 2
+            },
+            _ => (),
+        }
+    }
+    let c: NetCli = try { cli.parse_versioned<NetCli>("$name net", "", args.to_vec())? } catch { u => return explain(u) }
+    if c.count is .Some(0) || (c.count is .Some(_) && !c.live) { std.sys.Stdio.eprintln("$name net: --count needs --live and a number above 0"); return 2 }
+    let before: SystemReading = read_system()
+    if before.nets.len() == 0 { std.sys.Stdio.eprintln("$name net: no network interfaces found"); return 1 }
+    if c.iflist {
+        let names: str = ""
+        for n in before.nets { names.push("${terminal.sanitize_visible(n.name)}\n") }
+        return emit(names)
+    }
+    let wanted: Option<str> = match c.iface { .Some(n) => .Some(n.clone()), .None => .None }
+    if c.live && wanted is .None {
+        let (settings, notes) = load_settings(.None)
+        for n in notes { std.sys.Stdio.eprintln("$name net: $n") }
+        wanted = settings.interface
+    }
+    if c.iface is .Some(given) {
+        let known: bool = for n in before.nets { if n.name == given { break true } } else { false }
+        if !known { std.sys.Stdio.eprintln("$name net: no interface named '${terminal.sanitize_visible(given)}'; --iflist shows them"); return 1 }
+    }
+    if wanted is .None { wanted = match before.default_iface { .Some(n) => .Some(n.clone()), .None => .None } }
+    if c.live { return follow_net(name, c, wanted, move before) }
+    nap(GAP_MS)
+    let r: Rates = rates_between(before, read_system())
+    let main: Option<u64> = main_iface(r.nets, wanted)
+    if c.json {
+        let items: Vec<str> = []
+        for i in 0..r.nets.len() { if c.iface is .None || main == .Some(i) { items.push(net_json(r.nets[i], main == .Some(i))) } }
+        return emit("${json_list(items)}\n")
+    }
+    // Idle virtual interfaces say nothing; --iflist still names them.
+    let shown: Vec<NetRate> = []
+    let mark: Option<u64> = .None
+    for i in 0..r.nets.len() {
+        let busy: bool = r.nets[i].rx_total > 0 || r.nets[i].tx_total > 0
+        if (c.iface is .None && (busy || main == .Some(i))) || (c.iface is .Some(_) && main == .Some(i)) {
+            if main == .Some(i) { mark = .Some(shown.len()) }
+            shown.push(r.nets[i].clone())
+        }
+    }
+    emit(render_net(shown, mark, c.bits))
+}
+
+/// One line a second, rewritten in place on a terminal.
+priv fn follow_net(name: str, c: NetCli, wanted: Option<str>, move first: SystemReading) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Probe } {
+    let before: SystemReading = first
+    let inline: bool = std.sys.Stdio.is_tty(1) && !c.json
+    let (down, up): (u64, u64) = (0, 0)
+    loop (done: u64 = 0) {
+        nap(GAP_MS)
+        let now: SystemReading = read_system()
+        let r: Rates = rates_between(before, now)
+        let .Some(i) = main_iface(r.nets, wanted) else { std.sys.Stdio.eprintln("$name net: the interface has gone"); break 1 }
+        let n: NetRate = r.nets[i]
+        let old: Option<u64> = for k in 0..before.nets.len() { if before.nets[k].name == n.name { break .Some(k) } } else { .None }
+        if old is .Some(k) {
+            down = std.u64.saturating_add(down, std.u64.saturating_sub(n.rx_total, before.nets[k].rx_bytes))
+            up = std.u64.saturating_add(up, std.u64.saturating_sub(n.tx_total, before.nets[k].tx_bytes))
+        }
+        let text: str = if c.json { net_json(n, true) } else {
+            "${terminal.sanitize_visible(n.name)}  down ${pad(speed_str(n.rx, c.bits), 8, true)}  up ${pad(speed_str(n.tx, c.bits), 8, true)}  packets ${json_dash(n.rx_packets)} in, ${json_dash(n.tx_packets)} out  since start ${bytes_str(down)} down, ${bytes_str(up)} up"
+        }
+        let last: bool = match c.count { .Some(limit) => done + 1 >= limit, .None => false }
+        if send(if inline { "\r\u{1b}[K$text${if last { "\n" } else { "" }}" } else { "$text\n" }) is .Some(code) { break code }
+        if last { break 0 }
+        before = now
+        continue(done + 1)
+    }
+}
+
+priv fn json_dash(v: Option<u64>) -> str { match v { .Some(n) => "$n/s", .None => "-" } }

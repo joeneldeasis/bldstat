@@ -1,0 +1,329 @@
+/// Whole-machine counters (processors, disks, network interfaces, pressure) and the rates between
+/// two readings of them. The parsers are pure; `read_system` does the reading.
+namespace bldstat
+
+/// Time one processor has spent, in ticks. Only differences between readings mean anything.
+@derive(Copy, std.Eq, std.Show)
+pub struct CpuTicks { pub busy: u64, pub total: u64 }
+
+pub struct DiskCounters {
+    pub name: str,
+    pub read_bytes: u64,
+    pub write_bytes: u64,
+    /// Milliseconds with work in progress, where the kernel counts them.
+    pub busy_ms: Option<u64> = .None,
+}
+
+pub struct NetCounters {
+    pub name: str,
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+    pub errors: u64,
+    pub drops: u64,
+    /// Real hardware, rather than loopback, a bridge, a container's link or a tunnel.
+    pub physical: bool = false,
+}
+
+/// How much of the last ten seconds something waited, in hundredths of a percent.
+@derive(Copy, std.Eq, std.Show)
+pub struct Pressure { pub cpu: Option<u64>, pub memory: Option<u64>, pub io: Option<u64> }
+
+pub struct SystemReading {
+    pub taken_ns: u64 = 0,
+    pub cpus: Vec<CpuTicks> = [],
+    pub disks: Vec<DiskCounters> = [],
+    pub nets: Vec<NetCounters> = [],
+    pub pressure: Pressure = Pressure { cpu: .None, memory: .None, io: .None },
+    /// The interface that carries internet traffic.
+    pub default_iface: Option<str> = .None,
+}
+
+/// The `cpuN` lines of `/proc/stat`. Guest time is already inside user time, and waiting for a
+/// disk counts as idle.
+pub fn parse_cpu(text: str) -> Vec<CpuTicks> {
+    let out: Vec<CpuTicks> = []
+    for line in text.lines() {
+        if !line.starts_with("cpu") { continue }
+        let w: Vec<str> = words(line)
+        if w.len() < 5 || w[0] == "cpu" { continue }
+        let idle: u64 = (num_at(w, 4) ?? 0) + (num_at(w, 5) ?? 0)
+        let total: u64 = 0
+        for i in 1..std.num.min<u64>(w.len(), 9) { total = std.u64.saturating_add(total, num_at(w, i) ?? 0) }
+        out.push(CpuTicks { busy: std.u64.saturating_sub(total, idle), total })
+    }
+    out
+}
+
+/// Stacked, virtual and removable devices, whose traffic is already counted on a disk beneath
+/// them or never reaches one.
+pub fn is_whole_disk(name: str) -> bool {
+    for prefix in ["loop", "ram", "zram", "dm-", "md", "sr", "fd", "nbd"] { if name.starts_with(prefix) { return false } }
+    true
+}
+
+/// `/proc/diskstats`, keeping the devices in `whole` (the names under `/sys/block`). Sectors there
+/// are always 512 bytes.
+pub fn parse_diskstats(text: str, whole: Vec<str>) -> Vec<DiskCounters> {
+    let out: Vec<DiskCounters> = []
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() < 14 || !is_whole_disk(w[2]) || !whole.contains(w[2]) { continue }
+        out.push(DiskCounters {
+            name: w[2].clone(), read_bytes: std.u64.saturating_mul(num_at(w, 5) ?? 0, 512),
+            write_bytes: std.u64.saturating_mul(num_at(w, 9) ?? 0, 512), busy_ms: num_at(w, 12),
+        })
+    }
+    out
+}
+
+/// The C layer's disk list: `name reads bytes-read writes bytes-written`.
+pub fn parse_darwin_disks(text: str) -> Vec<DiskCounters> {
+    let out: Vec<DiskCounters> = []
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() == 7 { out.push(DiskCounters { name: w[0].clone(), read_bytes: num(w[2]) ?? 0, write_bytes: num(w[4]) ?? 0 }) }
+    }
+    out
+}
+
+/// `/proc/net/dev`.
+pub fn parse_net_dev(text: str) -> Vec<NetCounters> {
+    let out: Vec<NetCounters> = []
+    for line in text.lines() {
+        let colon: u64 = for i in 0..line.len() { if line.byte(line.len() - 1 - i) == ':' { break line.len() - 1 - i } } else { continue }
+        let w: Vec<str> = words(line[colon + 1..].clone())
+        if w.len() < 12 { continue }
+        out.push(NetCounters {
+            name: line[0..colon].trim().clone(), rx_bytes: num(w[0]) ?? 0, rx_packets: num(w[1]) ?? 0, tx_bytes: num(w[8]) ?? 0, tx_packets: num(w[9]) ?? 0,
+            errors: (num(w[2]) ?? 0) + (num(w[10]) ?? 0), drops: (num(w[3]) ?? 0) + (num(w[11]) ?? 0),
+        })
+    }
+    out
+}
+
+/// The C layer's interface list, whose lines hold `name`, eight counters and whether it is hardware.
+pub fn parse_darwin_net(text: str) -> Vec<NetCounters> {
+    let out: Vec<NetCounters> = []
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() != 10 { continue }
+        out.push(NetCounters {
+            name: w[0].clone(), rx_bytes: num(w[1]) ?? 0, rx_packets: num(w[2]) ?? 0, tx_bytes: num(w[5]) ?? 0, tx_packets: num(w[6]) ?? 0,
+            errors: (num(w[3]) ?? 0) + (num(w[7]) ?? 0), drops: (num(w[4]) ?? 0) + (num(w[8]) ?? 0), physical: w[9] == "1",
+        })
+    }
+    out
+}
+
+/// The interface of the preferred default route in `/proc/net/route`.
+pub fn parse_route(text: str) -> Option<str> {
+    let best: Option<str> = .None
+    let lowest: u64 = std.u64.MAX
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() < 8 || w[1] != "00000000" || w[7] != "00000000" { continue }
+        let metric: u64 = num(w[6]) ?? 0
+        if metric < lowest { lowest = metric; best = .Some(w[0].clone()) }
+    }
+    best
+}
+
+/// The same from `/proc/net/ipv6_route`, for machines with no IPv4.
+pub fn parse_route6(text: str) -> Option<str> {
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() >= 10 && w[0] == "00000000000000000000000000000000" && w[1] == "00" && w[9] != "lo" { return .Some(w[9].clone()) }
+    }
+    .None
+}
+
+/// The ten-second average on the `some` line of a `/proc/pressure` file.
+pub fn parse_pressure(text: str) -> Option<u64> {
+    for line in text.lines() {
+        if !line.starts_with("some ") { continue }
+        for w in words(line) {
+            if !w.starts_with("avg10=") { continue }
+            let v: Option<f64> = try std.num.parse_f64(w[6..])
+            return .Some((v? * 100.0 + 0.5).to_u64())
+        }
+    }
+    .None
+}
+
+/// Names software gives the interfaces it makes up.
+priv fn sounds_virtual(name: str) -> bool {
+    for prefix in ["lo", "docker", "br-", "bridge", "veth", "virbr", "tun", "tap", "wg", "utun", "cni", "flannel", "dummy", "gif", "stf", "sit", "ip6tnl", "ifb"] {
+        if name.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// Marks hardware interfaces. Where there is none, as inside a container, every interface that is
+/// not plainly virtual counts instead, so totals are never empty.
+priv fn mark_physical(mut nets: Vec<NetCounters>) needs { std.sys.Fs } {
+    let any: bool = false
+    for n in mut nets {
+        let hardware: Option<bool> = try std.sys.Fs.exists("/sys/class/net/${n.name}/device")
+        n.physical = hardware ?? false
+        any = any || n.physical
+    }
+    if any { return }
+    for n in mut nets { n.physical = !sounds_virtual(n.name) }
+}
+
+pub fn read_system() -> SystemReading needs { std.sys.Fs, std.sys.Clock, Probe } {
+    let out: SystemReading = SystemReading { taken_ns: std.sys.Clock.now() }
+    if Probe.snapshot(.Cpu) is .Some(cpu) {
+        out.cpus = parse_cpu(cpu)
+        out.disks = parse_darwin_disks(Probe.snapshot(.Disks) ?? "")
+        out.nets = parse_darwin_net(Probe.snapshot(.Net) ?? "")
+        out.default_iface = match Probe.snapshot(.DefaultIface) { .Some(name) => .Some(name.trim().clone()), .None => .None }
+        return out
+    }
+    out.cpus = parse_cpu(read_file("/proc/stat") ?? "")
+    let whole: Vec<str> = []
+    let blocks: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/sys/block")
+    if blocks is .Some(list) { for e in list { whole.push(e.name.clone()) } }
+    out.disks = parse_diskstats(read_file("/proc/diskstats") ?? "", whole)
+    out.nets = parse_net_dev(read_file("/proc/net/dev") ?? "")
+    mark_physical(mut out.nets)
+    out.default_iface = match parse_route(read_file("/proc/net/route") ?? "") { .Some(n) => .Some(n), .None => parse_route6(read_file("/proc/net/ipv6_route") ?? "") }
+    out.pressure = Pressure {
+        cpu: parse_pressure(read_file("/proc/pressure/cpu") ?? ""), memory: parse_pressure(read_file("/proc/pressure/memory") ?? ""),
+        io: parse_pressure(read_file("/proc/pressure/io") ?? ""),
+    }
+    out
+}
+
+// ── rates ──
+
+pub struct DiskRate { pub name: str, pub read: Option<u64>, pub write: Option<u64>, pub busy_tenths: Option<u64> }
+
+pub struct NetRate {
+    pub name: str,
+    pub rx: Option<u64>,
+    pub tx: Option<u64>,
+    pub rx_packets: Option<u64>,
+    pub tx_packets: Option<u64>,
+    pub rx_total: u64,
+    pub tx_total: u64,
+    pub errors: u64,
+    pub drops: u64,
+    pub physical: bool,
+}
+
+/// What happened between two readings. `None` means not known for this interval: the first
+/// reading, a device that just appeared, or a counter that was reset.
+pub struct Rates {
+    /// Busy tenths of a percent, all processors together and one by one.
+    pub cpu: Option<u64> = .None,
+    pub cores: Vec<Option<u64>> = [],
+    pub disks: Vec<DiskRate> = [],
+    pub nets: Vec<NetRate> = [],
+}
+
+priv fn busy_share(a: CpuTicks, b: CpuTicks) -> Option<u64> {
+    if b.total <= a.total || b.busy < a.busy { return .None }
+    .Some(std.num.min<u64>(procs.tenths_of(b.busy - a.busy, b.total - a.total), 1000))
+}
+
+priv fn sum_ticks(cpus: [CpuTicks]) -> CpuTicks {
+    let s: CpuTicks = CpuTicks { busy: 0, total: 0 }
+    for c in cpus { s.busy = std.u64.saturating_add(s.busy, c.busy); s.total = std.u64.saturating_add(s.total, c.total) }
+    s
+}
+
+pub fn rates_between(a: SystemReading, b: SystemReading) -> Rates {
+    let ns: u64 = std.u64.saturating_sub(b.taken_ns, a.taken_ns)
+    let out: Rates = Rates {}
+    let same: bool = a.cpus.len() == b.cpus.len()
+    if same && b.cpus.len() > 0 { out.cpu = busy_share(sum_ticks(a.cpus), sum_ticks(b.cpus)) }
+    for i in 0..b.cpus.len() { out.cores.push(if same { busy_share(a.cpus[i], b.cpus[i]) } else { .None }) }
+    for d in b.disks {
+        let old: Option<u64> = for i in 0..a.disks.len() { if a.disks[i].name == d.name { break .Some(i) } } else { .None }
+        let rate: DiskRate = DiskRate { name: d.name.clone(), read: .None, write: .None, busy_tenths: .None }
+        if old is .Some(i) {
+            rate.read = procs.byte_rate(.Some(a.disks[i].read_bytes), .Some(d.read_bytes), ns)
+            rate.write = procs.byte_rate(.Some(a.disks[i].write_bytes), .Some(d.write_bytes), ns)
+            if (a.disks[i].busy_ms) is .Some(was) && d.busy_ms is .Some(is_now) && is_now >= was && ns > 0 {
+                rate.busy_tenths = .Some(std.num.min<u64>(procs.tenths_of(std.u64.saturating_mul(is_now - was, 1_000_000), ns), 1000))
+            }
+        }
+        out.disks.push(rate)
+    }
+    for n in b.nets {
+        let old: Option<u64> = for i in 0..a.nets.len() { if a.nets[i].name == n.name { break .Some(i) } } else { .None }
+        let rate: NetRate = NetRate {
+            name: n.name.clone(), rx: .None, tx: .None, rx_packets: .None, tx_packets: .None, rx_total: n.rx_bytes, tx_total: n.tx_bytes,
+            errors: n.errors, drops: n.drops, physical: n.physical,
+        }
+        if old is .Some(i) {
+            rate.rx = procs.byte_rate(.Some(a.nets[i].rx_bytes), .Some(n.rx_bytes), ns)
+            rate.tx = procs.byte_rate(.Some(a.nets[i].tx_bytes), .Some(n.tx_bytes), ns)
+            rate.rx_packets = procs.byte_rate(.Some(a.nets[i].rx_packets), .Some(n.rx_packets), ns)
+            rate.tx_packets = procs.byte_rate(.Some(a.nets[i].tx_packets), .Some(n.tx_packets), ns)
+        }
+        out.nets.push(rate)
+    }
+    out
+}
+
+/// Which interface to follow when none is named: the one with the default route, else the
+/// busiest hardware one, else the first.
+pub fn main_iface(nets: [NetRate], preferred: Option<str>) -> Option<u64> {
+    if preferred is .Some(name) { for i in 0..nets.len() { if nets[i].name == name { return .Some(i) } } }
+    let best: Option<u64> = .None
+    let most: u64 = 0
+    for i in 0..nets.len() {
+        let moved: u64 = std.u64.saturating_add(nets[i].rx_total, nets[i].tx_total)
+        if nets[i].physical && (best is .None || moved > most) { best = .Some(i); most = moved }
+    }
+    if best is .None && nets.len() > 0 { .Some(0) } else { best }
+}
+
+/// A filesystem on the live screen.
+pub struct Volume { pub source: str, pub target: str, pub fstype: str, pub row: DiskRow, pub stale: bool, pub waiting: bool, pub failed: bool = false }
+
+/// The filesystems to show, measured without ever waiting for one.
+pub fn read_volumes() -> Vec<Volume> needs { std.sys.Fs, Probe } {
+    let out: Vec<Volume> = []
+    let mounts: Vec<Mount> = []
+    for m in read_mounts() ?? [] { if !is_dummy(m.fstype) { mounts.push(m.clone()) } }
+    // Asking a network or user-space filesystem about itself can hang; the kernel's number will do.
+    for m in mut mounts { if !m.remote && !m.fstype.starts_with("fuse") { refine_device(mut m) } }
+    for i in distinct(mounts, false) {
+        let m: Mount = mounts[i]
+        let p: FsPoll = Probe.fs_poll(m.target)
+        if p.usage is .Some(u) { if u.blocks == 0 { continue } }
+        out.push(Volume { source: m.source.clone(), target: m.target.clone(), fstype: m.fstype.clone(), row: disk_row(m, "-", p.usage), stale: p.stale, waiting: p.usage is .None && !p.failed, failed: p.failed })
+    }
+    out
+}
+
+/// What to say in place of a size, if anything.
+pub fn Volume.trouble(v: Volume) -> Option<str> {
+    if v.stale { .Some("not responding") } else if v.failed { .Some("cannot read") } else if v.waiting { .Some("measuring") } else { .None }
+}
+
+/// The few filesystems worth a place at the top of the screen: where data lives.
+pub fn headline(volumes: [Volume]) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let joined: bool = for v in volumes { if v.target == "/System/Volumes/Data" { break true } } else { false }
+    for i in 0..volumes.len() {
+        let v: Volume = volumes[i]
+        match v.fstype { "tmpfs" | "devtmpfs" | "squashfs" | "efivarfs" | "ramfs" => continue, _ => () }
+        if v.target.starts_with("/boot") || v.target.starts_with("/etc/") || v.target.starts_with("/snap/") || v.target == "/Volumes/Recovery" { continue }
+        if joined {
+            // macOS keeps files on a data volume shown as part of `/`; the system volumes are fixed.
+            if v.target == "/System/Volumes/Data" { out.push(("/", i)) } else if v.target != "/" && !v.target.starts_with("/System/Volumes/") { out.push((v.target.clone(), i)) }
+        } else { out.push((v.target.clone(), i)) }
+    }
+    out.sort_by(|a: (str, u64), b: (str, u64)| -> Ordering {
+        if a.0 == "/" { return .Less }
+        if b.0 == "/" { return .Greater }
+        (volumes[b.1].row.size ?? 0).cmp(volumes[a.1].row.size ?? 0)
+    })
+    out
+}

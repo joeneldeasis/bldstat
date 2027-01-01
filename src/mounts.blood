@@ -1,0 +1,128 @@
+/// Mounted filesystems: finding them, and choosing which ones a listing shows.
+namespace bldstat
+
+pub struct Mount {
+    /// The device number `stat` reports for files inside it, where known.
+    pub dev: u64,
+    pub source: str,
+    pub target: str,
+    pub fstype: str,
+    /// Which directory of the filesystem is mounted; `/` is all of it.
+    pub root: str = "/",
+    pub remote: bool = false,
+}
+
+/// A Linux `major:minor` pair as the number `stat` gives.
+priv fn device_number(major: u64, minor: u64) -> u64 {
+    (minor & 0xff) | ((major & 0xfff) << 8) | ((minor & 0xffff_ff00) << 12) | ((major & 0xffff_f000) << 32)
+}
+
+/// Filesystems reached over a network, by type or by how the source is written.
+pub fn is_remote(source: str, fstype: str) -> bool {
+    match fstype {
+        "nfs" | "nfs4" | "afs" | "auristorfs" | "coda" | "gfs" | "gpfs" | "ncpfs" | "ocfs2" | "acfs" | "ibrix"
+        | "lustre" | "pvfs2" | "stnfs" | "vxfs" | "cifs" | "smbfs" | "smb3" | "ceph" | "fuse.sshfs" | "9p" => true,
+        _ => source.contains(":") || (source.starts_with("//") && fstype == "smb"),
+    }
+}
+
+/// Kernel interfaces that hold no files of their own.
+pub fn is_dummy(fstype: str) -> bool {
+    match fstype {
+        "autofs" | "proc" | "subfs" | "debugfs" | "devpts" | "fusectl" | "fuse.portal" | "mqueue" | "rpc_pipefs"
+        | "sysfs" | "devfs" | "kernfs" | "ignore" | "none" => true,
+        _ => false,
+    }
+}
+
+/// `/proc/self/mountinfo`.
+pub fn parse_mountinfo(text: str) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for line in text.lines() {
+        let w: Vec<str> = line.split(" ")
+        let sep: u64 = for i in 6..w.len() { if w[i] == "-" { break i } } else { continue }
+        if sep + 2 >= w.len() { continue }
+        let pair: Vec<str> = w[2].split(":")
+        if pair.len() != 2 { continue }
+        let source: str = unescape_octal(w[sep + 2])
+        out.push(Mount {
+            dev: device_number(num(pair[0]) ?? 0, num(pair[1]) ?? 0),
+            target: unescape_octal(w[4]), root: unescape_octal(w[3]), fstype: w[sep + 1].clone(),
+            remote: is_remote(source, w[sep + 1]), source,
+        })
+    }
+    out
+}
+
+/// The C layer's mount list: `device source target type local`.
+pub fn parse_darwin_mounts(text: str) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for line in text.lines() {
+        let w: Vec<str> = line.split(" ")
+        if w.len() != 5 { continue }
+        out.push(Mount { dev: num(w[0]) ?? 0, source: unescape_octal(w[1]), target: unescape_octal(w[2]), fstype: w[3].clone(), remote: w[4] == "0" })
+    }
+    out
+}
+
+/// Every mount in the kernel's order, oldest first.
+pub fn read_mounts() -> Option<Vec<Mount>> needs { std.sys.Fs, Probe } {
+    if Probe.snapshot(.Mounts) is .Some(text) { return .Some(parse_darwin_mounts(text)) }
+    match read_file("/proc/self/mountinfo") { .Some(text) => .Some(parse_mountinfo(text)), .None => .None }
+}
+
+/// Asks the mounted directory itself for its device number. Subvolumes of one btrfs share a
+/// number in `mountinfo` but not here, and each deserves its own line.
+pub fn refine_device(mut m: Mount) needs { std.sys.Fs } {
+    // macOS gives its system and data volumes one number here; its mount list tells them apart.
+    if std.os.target() is .MacOs { return }
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat(m.target)
+    if st is .Some(s) { if s.dev != 0 { m.dev = s.dev & 0xffff_ffff } }
+}
+
+/// Which mounts to list when each filesystem should appear once: the mount nearest the root, a
+/// real device rather than a label, and only the newest of several stacked on one directory.
+/// Two network mounts of one server stay separate unless `merge_remote`.
+pub fn distinct(mounts: [Mount], merge_remote: bool) -> Vec<u64> {
+    let kept: Vec<u64> = []
+    for i in 0..mounts.len() {
+        let rival: Option<u64> = for k in 0..kept.len() {
+            let o: Mount = mounts[kept[k]]
+            if o.target == mounts[i].target || o.dev == mounts[i].dev { break .Some(k) }
+        } else { .None }
+        let .Some(k) = rival else { kept.push(i); continue }
+        let old: Mount = mounts[kept[k]]
+        let new: Mount = mounts[i]
+        if old.target != new.target && old.remote && new.remote && !merge_remote && old.source != new.source { kept.push(i); continue }
+        let named: bool = new.source.contains("/") && !old.source.contains("/")
+        let nearer: bool = new.target.len() < old.target.len() && new.root.len() <= old.root.len()
+        let over: bool = new.target == old.target && (new.source != old.source || new.dev != old.dev)
+        if named || nearer || over { kept[k] = i }
+    }
+    kept.sort()
+    kept
+}
+
+/// Whether `path` is `dir` or lies beneath it.
+pub fn beneath(path: str, dir: str) -> bool {
+    dir == "/" || path == dir || path.starts_with("$dir/")
+}
+
+/// The mount that holds `path` (absolute, links resolved), given the device its file is on and
+/// the mount point the system names for it, where it does.
+pub fn mount_of(mounts: [Mount], path: str, dev: u64, point: Option<str>) -> Option<u64> {
+    for i in 0..mounts.len() { if mounts[i].source == path { return .Some(i) } }
+    if point is .Some(dir) {
+        for i in 0..mounts.len() { if mounts[mounts.len() - 1 - i].target == dir { return .Some(mounts.len() - 1 - i) } }
+    }
+    let on_device: bool = for m in mounts { if dev != 0 && m.dev == dev { break true } } else { false }
+    let best: Option<u64> = .None
+    let best_len: u64 = 0
+    for i in 0..mounts.len() {
+        let m: Mount = mounts[i]
+        if (on_device && m.dev != dev) || !beneath(path, m.target) { continue }
+        // Later mounts cover earlier ones on the same directory.
+        if best is .None || m.target.len() >= best_len { best = .Some(i); best_len = m.target.len() }
+    }
+    best
+}

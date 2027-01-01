@@ -1,0 +1,119 @@
+namespace bldstat
+
+priv fn df(args: [str]) -> (u8, str, str) needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture, FakeProbe } {
+        let code: u8 = run_disk("bstat", args)
+        (code, std.sys.Stdio.Capture.stdout_text() ?? "", std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+test "sizes round up the way df rounds them" {
+    let cases: Vec<(u64, u64, str)> = [(0, 1024, "0"), (512, 1024, "512"), (1024, 1024, "1.0K"), (1536, 1024, "1.5K"), (1537, 1024, "1.6K"), (10485760, 1024, "10M"),
+        (3002368, 1024, "2.9M"), (7483392, 1024, "7.2M"), (10485760, 1000, "11M"), (3002368, 1000, "3.1M"), (510233, 1024, "499K"),
+        (494384795648, 1024, "461G"), (1048575, 1024, "1.0M"), (999999, 1000, "1.0M"), (5000, 1000, "5.0k"), (std.u64.MAX, 1024, "16E")]
+    for c in cases {
+        let (n, base, want) = c
+        assert human_up(n, base) == want
+    }
+}
+
+test "block sizes and their headings" {
+    for c in [("1M", "1M-blocks"), ("MB", "1MB-blocks"), ("3000", "3kB-blocks"), ("512", "512B-blocks"), ("K", "1K-blocks"), ("4096", "4K-blocks")] {
+        let (arg, want) = c
+        let v = disk_view(cli.parse<DiskCli>(["-B", arg.clone()])?)
+        let .Ok(view) = v else { assert false; return }
+        assert render_disk([], view, [], "").contains(" $want ")
+    }
+    for bad in ["", "0", "Q", "1Z", "-1", "99999999999P", "1MM"] { assert block_size(bad) is .None }
+}
+
+test "the table matches df column for column" {
+    provide { std.sys.MemFs } {
+        plant("/proc/self/mountinfo", MOUNTINFO)
+        plant("/m/a/f", "x"); plant("/m/big/f", "x")
+        assert df(["-T", "-h", "/m/a"]).1 == "Filesystem     Type   Size  Used Avail Use% Mounted on\ntmpfs          tmpfs   10M  2.9M  7.2M  29% /m/a\n"
+        assert df(["-i", "/m/a"]).1 == "Filesystem     Inodes IUsed  IFree IUse% Mounted on\ntmpfs          510233     2 510231    1% /m/a\n"
+        assert df(["-P", "/m/a"]).1 == "Filesystem     1024-blocks  Used Available Capacity Mounted on\ntmpfs                10240  2932      7308      29% /m/a\n"
+        assert df(["-BM", "/m/a"]).1 == "Filesystem     1M-blocks  Used Available Use% Mounted on\ntmpfs                10M    3M        8M  29% /m/a\n"
+        assert df(["--total", "/m/a", "/m/big"]).1 == "Filesystem     1K-blocks  Used Available Use% Mounted on\ntmpfs              10240  2932      7308  29% /m/a\nbig              2097152     0   2097152   0% /m/big\ntotal            2107392  2932   2104460   1% -\n"
+        assert df(["--total", "--output=target,size", "/m/a", "/m/big"]).1 == "Mounted on 1K-blocks\n/m/a           10240\n/m/big       2097152\ntotal        2107392\n"
+        assert df(["--output", "/m/a"]).1 == "Filesystem     Type  Inodes IUsed  IFree IUse% 1K-blocks  Used Avail Use% File Mounted on\ntmpfs          tmpfs 510233     2 510231    1%     10240  2932  7308  29% /m/a /m/a\n"
+    }
+}
+
+test "each filesystem is listed once, nearest the root" {
+    provide { std.sys.MemFs } {
+        plant("/proc/self/mountinfo", MOUNTINFO)
+        let text = df(["--output=target"]).1
+        assert text == "Mounted on\n/\n/etc/hosts\n/m/a\n/m/sp ace\n/m/big\n/net\n"
+        assert df(["-l", "-x", "tmpfs", "--output=target"]).1 == "Mounted on\n/\n/etc/hosts\n"
+        let all = df(["-a", "--output=target,pcent"]).1
+        assert all.contains("/proc            -") && all.contains("/etc/hostname") && all.contains("/m/b ")
+    }
+}
+
+test "a mount hidden under a newer one is shown once and never measured twice" {
+    let mounts = parse_mountinfo("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:2 / /mnt rw - ext4 /dev/sdb1 rw\n3 1 8:3 / /mnt rw - ext4 /dev/sdc1 rw\n")
+    assert distinct(mounts, false) == [0u64, 2u64]
+}
+
+test "files find the filesystem that holds them" {
+    let m = parse_mountinfo(MOUNTINFO)
+    assert mount_of(m, "/m/b/deep/file", 0, .None) == .Some(5)
+    assert mount_of(m, "/m/bother", 0, .None) == .Some(0)
+    assert mount_of(m, "/dev/vdb1", 0, .None) == .Some(2)
+    // macOS: the data volume is joined into `/`.
+    let mac = parse_darwin_mounts("17 /dev/disk3s3s1 / apfs 1\n14 /dev/disk3s1 /System/Volumes/Data apfs 1\n9 map\\040auto_home /System/Volumes/Data/home autofs 0\n")
+    assert mount_of(mac, "/Users/someone", 17, .Some("/System/Volumes/Data")) == .Some(1)
+    assert mac[2].source == "map auto_home" && mac[2].remote
+}
+
+test "mistakes and missing files are reported, and the rest still prints" {
+    provide { std.sys.MemFs } {
+        plant("/proc/self/mountinfo", MOUNTINFO)
+        plant("/m/a/f", "x")
+        let (code, out, err) = df(["/nope", "/m/a"])
+        assert code == 1 && out.contains("/m/a") && err.contains("No such file or directory")
+        assert df(["-t", "nosuch"]).0 == 1
+        assert df(["-t", "tmpfs", "-x", "tmpfs"]).0 == 2
+        assert df(["--output=bogus"]).0 == 2
+        assert df(["--output=size,size"]).0 == 2
+        assert df(["--output", "-i"]).0 == 2
+        assert df(["--tape"]).0 == 2
+        assert df(["--help"]).0 == 0
+    }
+    provide { std.sys.MemFs } { assert df([]).0 == 1 }
+}
+
+test "an unreachable mount is skipped and a failing one is an error" {
+    provide { std.sys.MemFs } {
+        plant("/proc/self/mountinfo", "1 0 8:1 / /secret rw - ext4 /dev/a rw\n2 0 8:2 / /broken rw - ext4 /dev/b rw\n3 0 8:3 / /m/a rw - ext4 /dev/c rw\n")
+        let (code, out, err) = df([])
+        assert code == 1 && !out.contains("/secret") && out.contains("/m/a") && err.contains("/broken") && !err.contains("/secret")
+    }
+}
+
+test "the warning limit is crossed only above it" {
+    provide { std.sys.MemFs } {
+        plant("/proc/self/mountinfo", MOUNTINFO)
+        plant("/m/a/f", "x")
+        assert df(["--warn", "29", "/m/a"]).0 == 0
+        let (code, out, _) = df(["--warn", "28", "/m/a"])
+        assert code == 3 && out.contains("! over 28%")
+        assert df(["--warn=30", "/m/a"]).0 == 0
+    }
+}
+
+test "JSON gives bytes, null for unknown, and escapes names" {
+    let row = disk_row(Mount { dev: 1, source: "a\"\u{1b}", target: "/x", fstype: "proc" }, "-", .None)
+    let text = disk_json([row])
+    let v = std.json.decode<std.json.Value>(text)?
+    assert text.contains("\"used_percent\":null") && !text.contains("\u{1b}")
+    assert disk_json([]) == "[]\n"
+    provide { std.sys.MemFs } {
+        plant("/proc/self/mountinfo", MOUNTINFO)
+        plant("/m/a/f", "x")
+        assert df(["--json", "/m/a"]).1.contains("\"size_bytes\":10485760,\"used_bytes\":3002368,\"available_bytes\":7483392,\"used_percent\":29")
+    }
+    let _ = v
+}
