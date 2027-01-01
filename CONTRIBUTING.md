@@ -57,3 +57,9 @@ Remove user names, host names, addresses and private paths from samples and scre
 - Your contribution is released under the [MIT license](LICENSE).
 
 Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Homebrew formula
+
+`packaging/homebrew/bldstat.rb` installs the archives of the latest release. Do not edit it by hand: each release carries a
+new `bldstat.rb`, made by `scripts/brew-formula.sh` from that release's checksums. After a release, copy it over that file
+and into the Homebrew tap.

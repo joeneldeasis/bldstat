@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+### Added
+
+- A Homebrew formula, `bldstat.rb`, with every release.
+
 ## [0.4.1] - 2027-01-02
 
 ### Security
