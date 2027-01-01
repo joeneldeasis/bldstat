@@ -57,17 +57,19 @@ def tables(text):
             if i + shift < len(heads): out.setdefault((heads[i + shift], name if not shift else ''), []).append(float(w))
     return out
 
-def compare(tool, options, share, room, pick=lambda v: v[-1], skip=()):
+def compare(tool, options, share, room, pick=lambda v: v[-1], skip=(), tries=1):
     args = options.split()
-    real, ours = both(tool, args)
-    problems = [] if real.strip() else ['the real tool printed nothing']
-    a, b = tables(real), tables(ours)
-    if not a: problems.append('no figures to compare')
-    for key in a:
-        if key[0] in skip or key[0] in ('UID', 'PID', 'CPU'): continue
-        if key not in b: problems.append(f'{key} is missing'); continue
-        x, y = pick(a[key]), pick(b[key])
-        if abs(x - y) > max(abs(x) * share, room): problems.append(f'{key}: {x} / {y}')
+    for _ in range(tries):
+        real, ours = both(tool, args)
+        problems = [] if real.strip() else ['the real tool printed nothing']
+        a, b = tables(real), tables(ours)
+        if not a: problems.append('no figures to compare')
+        for key in a:
+            if key[0] in skip or key[0] in ('UID', 'PID', 'CPU'): continue
+            if key not in b: problems.append(f'{key} is missing'); continue
+            x, y = pick(a[key]), pick(b[key])
+            if abs(x - y) > max(abs(x) * share, room): problems.append(f'{key}: {x} / {y}')
+        if not problems: break
     report(f'{tool} {options}', problems)
 
 def same_shape(tool, options):
@@ -111,7 +113,8 @@ try:
     compare('mpstat', '-P ALL', .02, .03)
     compare('mpstat', '-I SCPU -P ALL', .02, .03)
     compare('mpstat', '-I SUM', .02, 1)
-    compare('pidstat', f'-u -r -w -d -v -s -p {us}', .05, .03, skip=('StkRef',))
+    # Open files are counted at one moment, and the process that starts children opens two for each.
+    compare('pidstat', f'-u -r -w -d -v -s -p {us}', .05, .03, skip=('StkRef',), tries=5)
 
     # Intervals, all at once: a mean over several seconds evens out when each tool looked.
     mean = lambda v: sum(v[1:] or v) / len(v[1:] or v)
