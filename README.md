@@ -4,8 +4,8 @@ See what your machine is doing, with one command: `bstat`.
 
 ![The live screen: processor, memory, disk and network meters above a list of processes](docs/screen.svg)
 
-Bldstat does the everyday jobs of `df`, `free`, `htop`, `iostat`, `mpstat`, `pidstat` and `sar` and `vnstat` in a single program with no
-dependencies to install. It runs on Linux and macOS.
+Bldstat does the everyday jobs of `df`, `free`, `htop`, `iostat`, `mpstat`, `pidstat`, `sar` and `vnstat` in a single
+program with no dependencies to install. It runs on Linux and macOS.
 
 > **Early software.** Bldstat is new, and it is written in [Blood](https://github.com/anomalyco/blood),
 > a language that is itself pre-alpha. Check important numbers against the original tools, and please
