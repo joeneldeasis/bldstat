@@ -22,6 +22,7 @@ exec docker run --rm --security-opt systempaths=unconfined -e MODE="$mode" -e BL
     else
         blood check
         blood lint
+        blood lint --dead --entry bldstat.main
         blood test
         blood build bldstat.main -o dist/bldstat
     fi

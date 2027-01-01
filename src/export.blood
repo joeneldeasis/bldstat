@@ -17,7 +17,8 @@ priv fn short(v: f64, dec: u64) -> str { std.text.fmt_f64_fixed_ties_even(v, dec
 
 // ── CSV ──
 
-priv fn csv_field(s: str) -> str {
+priv fn csv_field(text: str) -> str {
+    let s: str = terminal.sanitize_visible(text)
     if s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r") { "\"${s.replace("\"", "\"\"")}\"" } else { s.clone() }
 }
 

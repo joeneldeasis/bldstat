@@ -16,6 +16,7 @@ Follow [Build from source](README.md#build-from-source), then:
 ```sh
 blood check     # types
 blood lint      # must report nothing
+blood lint --dead --entry bldstat.main  # finds unused code
 blood test      # unit tests
 ```
 

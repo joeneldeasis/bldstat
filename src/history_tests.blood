@@ -305,3 +305,20 @@ test "a recording, from the counters to the files" {
         assert read_traffic("/home/.local/state/bldstat/traffic.json") is .Some(_)
     }
 }
+
+test "a history file from someone else cannot reach the terminal or stop the report" {
+    provide { std.sys.MemFs, ParisClock(MIDNIGHT + 86400 + 50) } {
+        let lines: str = ""
+        for k in 0..3u64 {
+            let s = cpu_sample(MIDNIGHT + 300 * (k.to_i64() + 1), 1300 + 300 * k, "x", 100 + k, 900 + k)
+            s.node = "no\u{1b}[2Jde"; s.system = "Li\u{1b}]0;x\u{7}nux"; s.release = "6\u{1b}[31m"; s.machine = "m\u{1b}[5m"
+            lines.push("${std.json.encode(s)}\n")
+        }
+        for time in [9223372036854775807i64, -9223372036854775807, 253402300800] { let s = cpu_sample(time, 9999, "x", 1, 1); lines.push("${std.json.encode(s)}\n") }
+        plant("/theirs.jsonl", lines)
+        for how in ["--dec=2", "--export=csv", "--export=xml", "--export=svg", "--json"] {
+            let (code, out, _) = sar_says(["-u", "-f", "/theirs.jsonl", how.clone()])
+            assert code == 0 && out.len() > 100 && !out.contains("\u{1b}") && !out.contains("\u{7}")
+        }
+    }
+}

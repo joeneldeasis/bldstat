@@ -54,6 +54,8 @@ for p in files:
     if str(p.relative_to(root)) in ignored: continue
     try: text = p.read_text()
     except UnicodeDecodeError: continue
+    # The maintainer's own contact address, in the one place meant for it.
+    if p == root / 'CODE_OF_CONDUCT.md': text = text.replace('joeneldeasis' + '@gmail.com', '')
     for hit in re.findall(r'/(?:Users|home)/(?!someone\b)[a-z][\w.-]+|[\w.+-]+@[\w-]+\.(?:com|net|org|io|dev)\b', text):
         problems.append(f'{p.relative_to(root)}: private detail? {hit}')
 

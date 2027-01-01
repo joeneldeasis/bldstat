@@ -223,7 +223,8 @@ pub fn joined(parts: [str], between: str) -> str {
 }
 
 pub fn banner(h: Host, cpus: u64) -> str {
-    "${h.system} ${h.release} (${terminal.sanitize_visible(h.node)}) \t${h.date} \t_${h.machine}_\t($cpus CPU)\n"
+    // These can come from a history file that someone else wrote.
+    "${terminal.sanitize_visible(h.system)} ${terminal.sanitize_visible(h.release)} (${terminal.sanitize_visible(h.node)}) \t${h.date} \t_${terminal.sanitize_visible(h.machine)}_\t($cpus CPU)\n"
 }
 
 /// The start of a JSON report, up to its list of readings.

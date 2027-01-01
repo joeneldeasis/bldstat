@@ -7,7 +7,7 @@ It emulates just enough of a terminal to read the screen. Renice and kill are tr
 `sleep` started here. --svg also saves a picture of the screen.
 """
 from concurrent.futures import ThreadPoolExecutor
-import os,pty,random,subprocess,sys,time,select,termios,fcntl,struct,signal,re,unicodedata
+import os,pty,random,subprocess,sys,time,select,termios,fcntl,struct,signal,re,tempfile,unicodedata
 class Term:
     def __init__(s,cmd,cols=100,rows=30,env=None):
         s.m,sl=pty.openpty(); s.cols,s.rows=cols,rows; s.size(cols,rows)
@@ -191,6 +191,14 @@ def main():
             for one in found: check(*one)
     t = Term([bstat, 'proc', '-p', 'ALL', '1'], 100, 5); t.pump(3.5); s = t.text(); check('proc says what is left out', s.count('not shown') == 1 and s.count(' PID') == 1, s); t.key(b'\x03'); t.end()
     t = Term([bstat, 'net', '-l'], 50, 20); t.pump(4); s = t.text(); check('net -l in place when lines wrap', s.count('since start') == 1 and s.count('  down ') == 1, s); t.key(b'\x03'); t.end()
+
+    # A new history folder of one's own is private; permissions changed later are kept.
+    if os.geteuid() != 0:
+        with tempfile.TemporaryDirectory() as home:
+            mode = lambda: os.stat(home + '/bldstat').st_mode & 0o777
+            save = lambda: subprocess.run([bstat, 'record'], env={**os.environ, 'XDG_STATE_HOME': home}, check=True)
+            save(); check('history is private', mode() == 0o700, oct(mode()))
+            os.chmod(home + '/bldstat', 0o750); save(); check('chosen permissions stay', mode() == 0o750, oct(mode()))
 
     # A random length, so that no other command line can match the filter.
     length = '%d.%d' % (random.randrange(10**6, 10**7), random.randrange(10**6, 10**7))

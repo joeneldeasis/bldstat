@@ -22,6 +22,7 @@ pub layer FakeProbe: Probe {
     fn pause(_ns: u64) -> bool { true }
     fn matches(pattern: str, text: str) -> Option<bool> { if pattern == "(" { .None } else { .Some(text.contains(pattern)) } }
     fn nvidia() -> Option<str> { .None }
+    fn make_private(_dir: str) -> bool { true }
     fn window() -> (u64, u64) { (80, 24) }
 }
 

@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
@@ -46,6 +47,8 @@ int64_t bld_host(int64_t unix_time, uint8_t *buf, uint64_t cap) {
                      (unsigned long long)up.tv_sec * 1000000000u + (unsigned long long)up.tv_nsec, boot);
     return n < 0 || (uint64_t)n >= cap ? -1 : n;
 }
+
+int32_t bld_make_private(const char *path) { return chmod(path, 0700) ? errno : 0; }
 
 static volatile sig_atomic_t interrupted;
 static void on_interrupt(int sig) { (void)sig; interrupted = 1; }

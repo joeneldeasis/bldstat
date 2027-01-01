@@ -42,21 +42,6 @@ priv fn push_2(mut out: std.bytes.Bytes, v: u64) {
     out.push_u64(v)
 }
 
-/// Seconds as `ps` writes an elapsed time: `mm:ss`, `hh:mm:ss`, `d-hh:mm:ss`.
-pub fn elapsed_str(secs: u64) -> str {
-    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16)
-    let d: u64 = secs / 86400
-    let h: u64 = secs / 3600 % 24
-    let m: u64 = secs / 60 % 60
-    let s: u64 = secs % 60
-    if d > 0 { b.push_u64(d); b.push_byte('-') }
-    if d > 0 || h > 0 { push_2(mut b, h); b.push_byte(':') }
-    push_2(mut b, m)
-    b.push_byte(':')
-    push_2(mut b, s)
-    std.text.from_utf8_lossy(b.view_of())
-}
-
 /// Hundredths as a decimal with two places, the way load averages are written.
 pub fn hundredths_str(v: u64) -> str {
     let frac: u64 = v % 100

@@ -5,16 +5,6 @@
 /// `\uNNNN` inside JSON strings while keeping printable non-ASCII intact.
 namespace bldstat.procs
 
-/// Whether `c` must never reach a terminal or a JSON reader as itself.
-pub fn is_hazard(c: u32) -> bool {
-    terminal.is_term_hazard(c)
-}
-
-/// `terminal.push_visible` into a new string.
-pub fn visible(s: str) -> str {
-    terminal.sanitize_visible(s)
-}
-
 /// Appends raw bytes `b` as a quoted JSON string. Decodes each scalar with
 /// `std.bytes.decode_utf8_at` so invalid, truncated, overlong or surrogate sequences fail closed
 /// as `\ufffd` one byte at a time instead of emitting malformed UTF-8 or swallowing following

@@ -28,9 +28,11 @@ fi
 
 put() {
     mkdir -p "$(dirname -- "$2")"
-    cp "$1" "$2.new"
-    chmod "$3" "$2.new"
-    mv -f "$2.new" "$2"
+    # A name no one can guess, so that no one can put a link there first.
+    new=$(mktemp "$2.XXXXXX")
+    cat "$1" > "$new"
+    chmod "$3" "$new"
+    mv -f "$new" "$2"
 }
 put "$here/bldstat" "$program" 755
 put "$here/man/bldstat.1" "$prefix/share/man/man1/bldstat.1" 644
@@ -47,9 +49,10 @@ timer() {
     # The program's path, with the characters that sed would read as its own made plain.
     path=$(printf '%s' "$program" | sed 's/[\\&|]/\\&/g')
     mkdir -p "$(dirname -- "$2")"
-    sed "s|@PROGRAM@|$path|" "$here/timers/$1" > "$2.new"
-    chmod 644 "$2.new"
-    mv -f "$2.new" "$2"
+    new=$(mktemp "$2.XXXXXX")
+    sed "s|@PROGRAM@|$path|" "$here/timers/$1" > "$new"
+    chmod 644 "$new"
+    mv -f "$new" "$2"
 }
 if [ "$(uname -s)" = Darwin ]; then
     plist=$prefix/share/bldstat/com.bldstat.record.plist

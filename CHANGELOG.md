@@ -5,6 +5,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-02
+
+### Security
+
+- A history file made by someone else can no longer send control codes to the terminal, through the heading or
+  `--export csv`.
+- A new history folder in your home is private to you. The system's own, `/var/log/bldstat`, stays readable by all.
+- `install.sh` writes through temporary files whose names cannot be guessed.
+
+### Fixed
+
+- An impossible date in a history file no longer stops `bstat -f`; that sample is skipped.
+
 ## [0.4.0] - 2027-01-02
 
 ### Added
@@ -84,7 +97,8 @@ For Linux and macOS. Never published on its own.
 - A settings file for the live screen.
 - A man page, shell completions, and scripts to install and uninstall.
 
-[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/joeneldeasis/bldstat/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/joeneldeasis/bldstat/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/joeneldeasis/bldstat/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/joeneldeasis/bldstat/compare/v0.2.0...v0.3.0

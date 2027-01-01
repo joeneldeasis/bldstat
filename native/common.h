@@ -40,6 +40,9 @@ int32_t bld_pause(uint64_t ns);
 /* Whether text matches the extended regular expression: 1 or 0, or -1 when it is not valid. */
 int32_t bld_match(const char *pattern, const char *text);
 
+/* Lets only the owner into the folder. Returns 0 or an errno. */
+int32_t bld_make_private(const char *path);
+
 /* The latest nvidia-smi answer, and starts the next one on another thread. Returns its length, or
    -1 before the first answer and where the program does not work. */
 int64_t bld_nvidia_poll(uint8_t *buf, uint64_t cap);

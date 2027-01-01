@@ -1,12 +1,12 @@
 /// `bldstat` (typed `bstat`): disk, memory, CPU, processes and network in one command.
 Package {
     name: "bldstat"
-    version: "0.4.0"
+    version: "0.4.1"
     src: "src"
     entry: "bldstat.main"
     toolchain: "0.0.30"
     ffi: Ffi {
-        symbols: ["bld_snapshot", "bld_fs_usage", "bld_fs_poll", "bld_host", "bld_pause", "bld_match", "bld_nvidia_poll", "bld_proc_detail", "bld_mount_point", "bld_proc_extra", "bld_renice", "proc_listallpids", "proc_pidinfo", "sysctl", "mach_timebase_info"]
+        symbols: ["bld_snapshot", "bld_fs_usage", "bld_fs_poll", "bld_host", "bld_pause", "bld_match", "bld_nvidia_poll", "bld_make_private", "bld_proc_detail", "bld_mount_point", "bld_proc_extra", "bld_renice", "proc_listallpids", "proc_pidinfo", "sysctl", "mach_timebase_info"]
         macos: Link { c_sources: ["native/darwin.c", "native/poll.c", "native/host.c", "native/command.c"], frameworks: ["IOKit", "CoreFoundation", "SystemConfiguration"] }
         linux: Link { c_sources: ["native/linux.c", "native/poll.c", "native/host.c", "native/command.c"] }
     }

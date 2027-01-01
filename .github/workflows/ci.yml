@@ -27,6 +27,8 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood check
       - run: blood lint
+      - name: Find unused code
+        run: blood lint --dead --entry bldstat.main
       - name: Check shell scripts
         run: shellcheck scripts/*.sh packaging/*.sh
 

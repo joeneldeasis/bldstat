@@ -390,7 +390,7 @@ priv fn follow_sar(name: str, c: SarCli, reports: [Report], t: Timing, format: F
         save_to = .Some(f.clone())
         if f == "-" {
             let .Some(dir) = own_dir(am_root()) else { std.sys.Stdio.eprintln("$name: no home folder to keep history in; give -o a file"); return 1 }
-            try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$name: ${said(path, kind)}"); return 1 } }
+            try { make_history_dir(dir)? } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$name: ${said(path, kind)}"); return 1 } }
             save_to = .Some("$dir/${iso(moment(std.sys.Clock.wall().ns / 1_000_000_000).date)}.jsonl")
         }
     }

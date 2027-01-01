@@ -171,7 +171,7 @@ static int net(out_t *o) {
     for (char *p = buf; p + sizeof(struct if_msghdr) <= buf + len;) {
         struct if_msghdr h;
         memcpy(&h, p, sizeof h);
-        if (h.ifm_msglen == 0) break;
+        if (h.ifm_msglen == 0 || h.ifm_msglen > buf + len - p) break;
         char *record = p;
         p += h.ifm_msglen;
         if (h.ifm_type != RTM_IFINFO2 || h.ifm_msglen < sizeof(struct if_msghdr2)) continue;
