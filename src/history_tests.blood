@@ -1,0 +1,307 @@
+namespace bldstat
+
+/// A clock in Paris in 2027: an hour ahead of UTC, and two from 28 March to 31 October.
+priv layer ParisClock(at: i64): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: at * 1_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { let s: i64 = t.ns / 1_000_000_000; if s >= 1_806_195_600 && s < 1_824_944_400 { 7200 } else { 3600 } }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// 2027-01-02 00:00 in Paris.
+priv const MIDNIGHT: i64 = 1_798_844_400
+
+priv fn net_sample(time: i64, boot: str, move nets: Vec<(str, u64, u64)>) -> Sample {
+    let lines: Vec<Counters> = []
+    for n in nets {
+        let v: Vec<Option<u64>> = Vec.filled<Option<u64>>(19, .None)
+        v[2] = .Some(n.1); v[3] = .Some(n.2); v[18] = .Some(if n.0.starts_with("eth") { 1 } else { 0 })
+        lines.push(Counters { n: n.0.clone(), v })
+    }
+    Sample { time, up_ns: (time - MIDNIGHT + 1_000_000).to_u64() * 1_000_000_000, boot: boot.clone(), node: "box", system: "Linux", release: "6.1", machine: "x86_64", cpus: 2, sets: [LineSet { id: "net", lines }] }
+}
+
+priv fn cpu_sample(time: i64, up: u64, boot: str, user: u64, idle: u64) -> Sample {
+    let v: Vec<Option<u64>> = Vec.filled<Option<u64>>(10, .Some(0))
+    v[0] = .Some(user); v[9] = .Some(idle)
+    Sample { time, up_ns: up * 1_000_000_000, boot: boot.clone(), node: "box", system: "Linux", release: "6.1", machine: "x86_64", cpus: 1, sets: [LineSet { id: "cpu", lines: [Counters { n: "0", v }] }] }
+}
+
+priv fn count(mut t: Traffic, s: Sample) needs { std.sys.Clock } { absorb(mut t, s, moment(s.time)) }
+
+test "times of day, dates and file names" {
+    assert clock_seconds("09:30") == .Some(34200)
+    assert clock_seconds("24:00:00") == .Some(86400)
+    for bad in ["9", "24:01", "10:60", "a:b", "1:2:3:4", ""] { assert clock_seconds(bad) is .None }
+    assert file_date("2027-01-02.jsonl") is .Some(_)
+    assert file_date("2027-01-02.jsonl.gz") is .Some(_)
+    for other in ["notes.jsonl", "2027-13-02.jsonl", "2027-01-02.txt", "traffic.json"] { assert file_date(other) is .None }
+    provide { ParisClock(MIDNIGHT) } {
+        assert stamp_of(MIDNIGHT) == "2027-01-02T00:00:00+01:00"
+        assert short_date(moment(MIDNIGHT).date) == "01/02/27"
+        assert iso(moment(MIDNIGHT - 1).date) == "2027-01-01"
+    }
+}
+
+test "history is kept for the account, or for everyone when root" {
+    provide { std.sys.Env.Empty } {
+        assert own_dir(false) is .None
+        assert history_dirs(false) == ["/var/log/bldstat"]
+        assert history_dirs(true) == ["/var/log/bldstat"]
+    }
+}
+
+test "a cut-off line spoils only itself" {
+    provide { std.sys.MemFs } {
+        let s = cpu_sample(MIDNIGHT, 100, "x", 1, 2)
+        std.sys.Fs.make_dir_all("/h")?
+        append_sample("/h/day.jsonl", s)?
+        plant("/h/day.jsonl", "${std.sys.Fs.read_text("/h/day.jsonl")?}{\"time\":5,\"up")
+        append_sample("/h/day.jsonl", s)?
+        append_sample("/h/day.jsonl", s)?
+        let got = read_samples("/h/day.jsonl")?
+        assert got.len() == 3
+        assert got[2].sets[0].lines[0].v[9] == .Some(2)
+        assert got[2].boot == "x"
+        plant("/h/bad.jsonl.gz", "not packed")
+        assert read_samples("/h/bad.jsonl.gz")?.len() == 0
+    }
+}
+
+test "old days are packed, older ones go, and other files stay" {
+    provide { std.sys.MemFs } {
+        for f in ["2027-01-10.jsonl", "2027-01-09.jsonl", "2027-01-05.jsonl.gz", "2027-01-02.jsonl.gz", "2026-12-01.jsonl", "notes.txt", "traffic.json"] { plant("/h/$f", "{}\n") }
+        tidy("/h", std.time.parse_date("2027-01-10")?, 7)?
+        let names: Vec<str> = []
+        for e in std.sys.Fs.list("/h")? { names.push(e.name.clone()) }
+        names.sort()
+        assert names == ["2027-01-05.jsonl.gz", "2027-01-09.jsonl.gz", "2027-01-10.jsonl", "notes.txt", "traffic.json"]
+        assert std.compress.gzip.decompress(std.sys.Fs.read("/h/2027-01-09.jsonl.gz")?, 100)?.len() == 3
+    }
+}
+
+test "pairs of samples: a range, a minimum gap, a restart and the day before" {
+    provide { ParisClock(MIDNIGHT) } {
+        let day: Vec<Sample> = [cpu_sample(MIDNIGHT - 300, 1000, "x", 0, 0)]
+        for i in 0..4 { day.push(cpu_sample(MIDNIGHT + i.to_i64() * 300, 1300 + i * 300, "x", i, i)) }
+        // Started again between the last two.
+        day.push(cpu_sample(MIDNIGHT + 1500, 60, "y", 1, 1))
+        day.push(cpu_sample(MIDNIGHT + 1800, 360, "y", 2, 2))
+        let all = steps_in(day, 1, Span {})
+        assert all.len() == 6
+        assert all[0].a == 0 && all[0].b == 1
+        assert all[4].restart && !all[5].restart
+        assert steps_in(day, 1, Span { from: 300, to: 600 }).len() == 2
+        assert steps_in(day, 1, Span { every: 600 })[0].b == 2
+        assert steps_in(day, 1, Span { every: 302 })[0].b == 1
+        assert steps_in(day, 1, Span { every: 310 })[0].b == 2
+        assert steps_in(day, 1, Span { count: .Some(2) }).len() == 2
+        assert steps_in(day[0..1], 0, Span {}).len() == 0
+    }
+}
+
+priv fn here() -> str { if am_root() { SYSTEM_DIR.clone() } else { "/home/.local/state/bldstat" } }
+
+priv fn saved_day() needs { std.sys.Fs } {
+    let lines: str = ""
+    for s in [cpu_sample(MIDNIGHT + 300, 1300, "x", 100, 900), cpu_sample(MIDNIGHT + 600, 1600, "x", 150, 950), cpu_sample(MIDNIGHT + 900, 30, "y", 5, 95), cpu_sample(MIDNIGHT + 1200, 330, "y", 5, 395)] { lines.push("${std.json.encode(s)}\n") }
+    plant("${here()}/2027-01-02.jsonl", lines)
+    plant("${here()}/2027-01-01.jsonl", "${std.json.encode(cpu_sample(MIDNIGHT, 1000, "x", 0, 800))}\n")
+}
+
+priv fn home_env() -> std.sys.EnvMap { try { std.sys.EnvMap.from([("HOME", "/home")])? } catch { std.Malformed { .. } => std.sys.EnvMap.empty() } }
+
+priv fn sar_says(args: [str]) -> (u8, str, str) needs { std.sys.Fs, std.sys.Clock } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Fixed(home_env()), FakeProbe, FakeProcs } {
+        let code: u8 = run_sar("bstat", args)
+        (code, std.sys.Stdio.Capture.stdout_text() ?? "", std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+test "saved history reads like sar, from the day before's last sample and across a restart" {
+    provide { std.sys.MemFs, ParisClock(MIDNIGHT + 86400 + 50) } {
+        saved_day()
+        let (code, out, err) = sar_says(["-u", "-1"])
+        assert code == 0
+        assert err.contains("history from ${here()}")
+        assert out == "Linux 6.1 (box) \t01/02/27 \t_x86_64_\t(1 CPU)\n\n00:00:00        CPU     %user     %nice   %system   %iowait    %steal     %idle\n00:05:00        all     50.00      0.00      0.00      0.00      0.00     50.00\n00:10:00        all     50.00      0.00      0.00      0.00      0.00     50.00\nAverage:        all     50.00      0.00      0.00      0.00      0.00     50.00\n\n00:15:00        RESTART (1 CPU)\n\n00:15:00        CPU     %user     %nice   %system   %iowait    %steal     %idle\n00:20:00        all      0.00      0.00      0.00      0.00      0.00    100.00\nAverage:        all      0.00      0.00      0.00      0.00      0.00    100.00\n"
+        assert sar_says(["-u", "-5"]).0 == 1
+        assert sar_says(["-d", "-1"]).2.contains("does not have the figures")
+        assert sar_says(["-u", "-1", "-s", "12:00"]).0 == 1
+        for bad in [["-u", "-s", "--end=99:00"], ["-1", "-o", "/f"], ["-u", "-i", "5"], ["--export=csv", "-u", "1"], ["-u", "--export", "pdf"], ["-1", "--start=10:00", "--end=09:00"], ["--json", "--export", "csv"]] { assert sar_says(bad).0 == 2 }
+    }
+}
+
+test "exports are whole, and an unknown figure has no value" {
+    provide { std.sys.MemFs, ParisClock(MIDNIGHT + 86400 + 50) } {
+        saved_day()
+        let table = sar_says(["-u", "-1", "--export", "csv"]).1
+        assert table.lines().len() == 4
+        assert table.contains("box,2027-01-02T00:05:00+01:00,300.00,all,50.00,")
+        let doc = std.json.decode<std.json.Value>(sar_says(["-u", "-1", "--export", "json"]).1)?
+        let _ = doc
+        assert sar_says(["-u", "-1", "--json"]).1.contains("\"restarts\": [\"2027-01-02T00:14:30+01:00\"]")
+        let marked = sar_says(["-u", "-1", "--export", "xml"]).1
+        assert marked.contains("<figure name=\"%user\" value=\"50.00\"/>") && marked.contains("<restart time=\"2027-01-02T00:14:30+01:00\"/>")
+        let chart = sar_says(["-u", "-1", "--export", "svg"]).1
+        assert chart.starts_with("<svg ") && chart.ends_with("</svg>\n") && chart.contains("Processor use: all")
+    }
+    let d = Delta { n: "a,\"b\"<", tags: [], v: [.None], secs: 1.0 }
+    let r = Reading { date: "", clock: "", stamp: "T", time: 0, secs: 1.0, parts: [Part { report: Report { key: "disk", set: "disk", label: "DEV" }, rows: [d] }] }
+    let all: Vec<Reading> = [r]
+    assert csv("h", all, 2).contains("\"a,\"\"b\"\"<\",,")
+    assert xml(fake_host(), 1, all, [], 2).contains("name=\"a,&quot;b&quot;&lt;\">\n        <figure name=\"tps\"/>")
+}
+
+test "chart scales are round numbers" {
+    for (v, want) in [(0.0f64, 1.0f64), (0.03, 0.05), (1.0, 1.0), (1.2, 2.0), (2.2, 2.5), (77.0, 100.0), (4100.0, 5000.0)] { let got = round_up(v); assert got > want * 0.999 && got < want * 1.001 }
+    assert axis_num(1500.0) == "1500"
+    assert axis_num(20000.0) == "20K"
+    assert axis_num(0.25) == "0.25"
+    assert axis_num(100.0) == "100"
+}
+
+// ── traffic ──
+
+test "traffic is counted from first sight, and a restart or reset never invents any" {
+    provide { ParisClock(MIDNIGHT) } {
+        let t = Traffic {}
+        count(mut t, net_sample(MIDNIGHT, "a", [("eth0", 5000, 700)]))
+        assert t.ifaces[0].rx == 0 && t.ifaces[0].days.len() == 0
+        count(mut t, net_sample(MIDNIGHT + 300, "a", [("eth0", 6000, 800)]))
+        assert t.ifaces[0].rx == 1000 && t.ifaces[0].tx == 100
+        // After a restart the counters began again at 0.
+        count(mut t, net_sample(MIDNIGHT + 600, "b", [("eth0", 9000, 50)]))
+        assert t.ifaces[0].rx == 10000 && t.ifaces[0].tx == 150
+        // The interface was taken down and up again.
+        count(mut t, net_sample(MIDNIGHT + 900, "b", [("eth0", 20, 60)]))
+        assert t.ifaces[0].rx == 10020 && t.ifaces[0].tx == 160
+        // It went away for a while, and another came.
+        count(mut t, net_sample(MIDNIGHT + 1200, "b", [("usb0", 99, 99)]))
+        count(mut t, net_sample(MIDNIGHT + 1500, "b", [("eth0", 30, 60), ("usb0", 100, 99)]))
+        assert t.ifaces.len() == 2
+        assert t.ifaces[0].rx == 10030 && t.ifaces[1].rx == 1
+        assert !t.ifaces[1].physical
+    }
+}
+
+test "counters that go round at 4 GiB, on 32-bit machines only" {
+    let top: u64 = 1 << 32
+    assert traffic_grown(top - 100, 50, true) == 150
+    assert traffic_grown(top - 100, 50, false) == 50
+    assert traffic_grown(1000, 50, true) == 50
+    assert traffic_grown(1000, 1500, true) == 500
+}
+
+test "days, months and years each start at local midnight" {
+    // 2027-12-31 23:58 in Paris, then 00:03 on the first of January.
+    let end: i64 = 1_830_293_880
+    provide { ParisClock(end) } {
+        assert iso(moment(end).date) == "2027-12-31"
+        let t = Traffic {}
+        count(mut t, net_sample(end - 300, "a", [("eth0", 0, 0)]))
+        count(mut t, net_sample(end, "a", [("eth0", 10, 0)]))
+        count(mut t, net_sample(end + 300, "a", [("eth0", 17, 0)]))
+        let f = t.ifaces[0]
+        assert period(f.days, "2027-12-31") == (10, 0) && period(f.days, "2028-01-01") == (7, 0)
+        assert period(f.months, "2027-12") == (10, 0) && period(f.months, "2028-01") == (7, 0)
+        assert period(f.years, "2027") == (10, 0) && period(f.years, "2028") == (7, 0)
+        assert period(f.days, "2027-12-30") == (0, 0)
+    }
+}
+
+test "the hour that comes twice in autumn is two hours" {
+    // 31 October 2027, 02:30 summer time; an hour later it is 02:30 again.
+    let first: i64 = 1_824_942_600
+    provide { ParisClock(first) } {
+        assert moment(first).clock == "02:30:00" && moment(first + 3600).clock == "02:30:00"
+        let t = Traffic {}
+        count(mut t, net_sample(first - 300, "a", [("eth0", 0, 0)]))
+        count(mut t, net_sample(first, "a", [("eth0", 5, 0)]))
+        count(mut t, net_sample(first + 3600, "a", [("eth0", 9, 0)]))
+        let rows = view_rows(t.ifaces[0], .Hours, "", "", .None)
+        assert rows.len() == 2
+        assert rows[0].name == "2027-10-31 02:00" && rows[1].name == "2027-10-31 02:00"
+        assert rows[0].rx == 5 && rows[1].rx == 4
+    }
+}
+
+test "how long each kind of total is kept" {
+    provide { ParisClock(MIDNIGHT) } {
+        let t = Traffic {}
+        // Four samples a day for 130 days, each day busier than the last but for one.
+        for i in 0..520 {
+            let extra: u64 = if i >= 40 { 1_000_000 } else { 0 }
+            count(mut t, net_sample(MIDNIGHT + i.to_i64() * 21600, "a", [("eth0", i * i * 10 + extra, 0)]))
+        }
+        let f = t.ifaces[0]
+        assert f.fives.len() == 9 && f.hours.len() == 17
+        assert f.days.len() == 62 && f.top.len() == 20 && f.months.len() == 5 && f.years.len() == 1
+        assert f.top[0].name == "2027-01-12"
+        assert f.top[1].rx > f.top[19].rx
+        assert view_rows(f, .Days, "", "", .Some(3)).len() == 3
+        assert view_rows(f, .Top, "", "", .Some(1))[0].name == "2027-01-12"
+        assert view_rows(f, .Months, "2027-04-15", "", .None).len() == 2
+        assert view_rows(f, .Days, "2027-05-01", "2027-05-03", .None).len() == 3
+    }
+}
+
+test "a month's estimate needs a day of counting" {
+    provide { ParisClock(MIDNIGHT) } {
+        // Ten days in, counted from the start of the month: 31/10 of what there is.
+        let now: i64 = MIDNIGHT + 9 * 86400
+        assert month_estimate(1000, 0, now, moment(now)) == .Some(3100)
+        assert month_estimate(1000, now - 3600, now, moment(now)) is .None
+    }
+}
+
+test "the live screen's totals leave the recording as it was" {
+    provide { ParisClock(MIDNIGHT) } {
+        let t = Traffic {}
+        count(mut t, net_sample(MIDNIGHT, "a", [("eth0", 100, 0)]))
+        count(mut t, net_sample(MIDNIGHT + 300, "a", [("eth0", 150, 0)]))
+        let nets = parse_net_dev("  eth0: 175 1 0 0 0 0 0 0 20 1 0 0 0 0 0 0\n")
+        let now = totals_now(t, nets, "a", "x86_64", MIDNIGHT + 400, moment(MIDNIGHT + 400))
+        assert now[0].today == (75, 20)
+        assert t.ifaces[0].rx == 50
+        assert totals_of(now, "eth1") is .None
+    }
+}
+
+test "the combined total leaves out virtual interfaces" {
+    provide { ParisClock(MIDNIGHT) } {
+        let t = Traffic {}
+        count(mut t, net_sample(MIDNIGHT, "a", [("eth0", 0, 0), ("eth1", 0, 0), ("docker0", 0, 0)]))
+        count(mut t, net_sample(MIDNIGHT + 300, "a", [("eth0", 1024, 0), ("eth1", 1024, 0), ("docker0", 4096, 0)]))
+        let text = render_short(t, .None, MIDNIGHT + 300, moment(MIDNIGHT + 300))
+        assert text.contains("docker0          4.0K")
+        assert text.contains("physical         2.0K")
+    }
+}
+
+test "vnstat's two-letter options, and the number after a view" {
+    assert net_args(["-hg"]) == ["--hours-graph"]
+    assert net_args(["-d", "10", "-i", "eth0"]) == ["-d", "--limit=10", "-i", "eth0"]
+    assert net_args(["-tr"]) == ["--measure=5"]
+    assert net_args(["-tr", "3"]) == ["--measure=3"]
+    assert is_when("2027-01-02") && is_when("2027-01-02 09:30")
+    assert !is_when("2027-02-30") && !is_when("yesterday") && !is_when("2027-01-02T09:30")
+}
+
+test "a recording, from the counters to the files" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(home_env()), ParisClock(MIDNIGHT + 36000), std.sys.Stdio.Capture, FakeProbe, FakeProcs } {
+        plant("/proc/stat", "cpu0 1 0 0 1\nctxt 50\nprocesses 7\n")
+        plant("/proc/net/dev", "  eth0: 100 1 0 0 0 0 0 0 200 1 0 0 0 0 0 0\n")
+        record_to("/home/.local/state/bldstat", 28)?
+        plant("/proc/net/dev", "  eth0: 1100 1 0 0 0 0 0 0 200 1 0 0 0 0 0 0\n")
+        record_to("/home/.local/state/bldstat", 28)?
+        assert read_samples("/home/.local/state/bldstat/2027-01-02.jsonl")?.len() == 2
+        let t = read_traffic("/home/.local/state/bldstat/traffic.json") ?? Traffic {}
+        assert t.ifaces[0].rx == 1000
+        assert run_record("bstat", ["--keep", "0"]) == 2
+        plant("/home/.local/state/bldstat/traffic.json", "{broken")
+        record_to("/home/.local/state/bldstat", 28)?
+        assert std.sys.Fs.read_text("/home/.local/state/bldstat/traffic.json.damaged")? == "{broken"
+        assert read_traffic("/home/.local/state/bldstat/traffic.json") is .Some(_)
+    }
+}

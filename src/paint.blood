@@ -245,8 +245,11 @@ priv fn paint_head(mut g: terminal.Grid, s: Screen, h: Head, y: u64) {
             let x: u64 = put(mut g, 6, y, end, terminal.sanitize_visible(n.name), text) + 2
             let parts: Vec<(str, str)> = [
                 ("down", "${pad(speed_str(n.rx, s.bits), 7, true)} ${spark(s.rx_past, 8)}"), ("up", "${pad(speed_str(n.tx, s.bits), 7, true)} ${spark(s.tx_past, 8)}"),
-                ("since boot", "${bytes_str(n.rx_total)} down, ${bytes_str(n.tx_total)} up"),
             ]
+            match totals_of(s.totals, n.name) {
+                .Some(t) => { parts.push(("today", bytes_str(t.today.0 + t.today.1))); parts.push(("month", bytes_str(t.month.0 + t.month.1))) },
+                .None => parts.push(("since boot", "${bytes_str(n.rx_total)} down, ${bytes_str(n.tx_total)} up")),
+            }
             pairs(mut g, p, x, y, end, parts)
         },
         .Hardware => {
@@ -499,8 +502,17 @@ priv fn network_body(s: Screen) -> Vec<Vec<Piece>> {
         // Dozens of idle virtual interfaces would bury the real ones.
         if !n.physical && n.rx_total == 0 && n.tx_total == 0 { continue }
         rows.push([terminal.sanitize_visible(n.name), speed_str(n.rx, s.bits), speed_str(n.tx, s.bits), bytes_str(n.rx_total), bytes_str(n.tx_total), "${n.errors}", "${n.drops}"])
+        if s.totals.len() > 0 {
+            let t: Option<Totals> = totals_of(s.totals, n.name)
+            let at: u64 = rows.len() - 1
+            rows[at].push(match t { .Some(x) => bytes_str(x.today.0 + x.today.1), .None => "-" })
+            rows[at].push(match t { .Some(x) => bytes_str(x.month.0 + x.month.1), .None => "-" })
+            rows[at].push(match t { .Some(x) => match x.top { .Some(b) => "${bytes_str(b.1)} ${b.0}", .None => "-" }, .None => "-" })
+        }
     }
-    extend(mut out, table(p, s.width, ["INTERFACE", "DOWN", "UP", "RECEIVED", "SENT", "ERRORS", "DROPS"], rows, 1))
+    let titles: Vec<str> = ["INTERFACE", "DOWN", "UP", "RECEIVED", "SENT", "ERRORS", "DROPS"]
+    if s.totals.len() > 0 { for w in ["TODAY", "MONTH", "BUSIEST DAY"] { titles.push(w.clone()) } }
+    extend(mut out, table(p, s.width, titles, rows, 1))
     out.push([])
     out.push([Piece { x: 1, text: "Received, sent, errors and drops count from when the machine started.", style: ink_dim(p, plain()) }])
     out

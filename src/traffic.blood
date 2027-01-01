@@ -1,0 +1,162 @@
+/// Network traffic over time. The kernel only counts since the machine started, so `bstat record`
+/// adds up what each interface carried into five-minute, hourly, daily, monthly and yearly totals.
+namespace bldstat
+
+pub const TRAFFIC_FILE: str = "traffic.json"
+
+/// What passed in one period. `t` is when a five-minute or hourly period began; longer ones go by
+/// their name alone, such as `2027-01-02`, `2027-01` or `2027`.
+@derive(std.Json)
+pub struct Bucket { pub t: i64, pub name: str, pub rx: u64, pub tx: u64 }
+
+@derive(std.Json)
+pub struct TrafficIface {
+    pub name: str,
+    pub physical: bool,
+    /// The counters when they were last read, and the start of the machine they belong to.
+    pub rx_seen: u64, pub tx_seen: u64, pub boot: str,
+    pub since: i64, pub updated: i64,
+    pub rx: u64 = 0, pub tx: u64 = 0,
+    pub fives: Vec<Bucket> = [], pub hours: Vec<Bucket> = [], pub days: Vec<Bucket> = [], pub months: Vec<Bucket> = [], pub years: Vec<Bucket> = [], pub top: Vec<Bucket> = [],
+}
+
+@derive(std.Json)
+pub struct Traffic { pub v: u64 = 1, pub ifaces: Vec<TrafficIface> = [] }
+
+pub const KEEP_FIVES: i64 = 48 * 3600
+pub const KEEP_HOURS: i64 = 96 * 3600
+pub const KEEP_DAYS: u64 = 62
+pub const KEEP_MONTHS: u64 = 25
+pub const KEEP_TOP: u64 = 20
+
+/// What a counter grew by. After a restart or a reset it counts from 0. A 32-bit kernel's counters
+/// also go round at 4 GiB, which looks the same but for how full they were.
+pub fn traffic_grown(was: u64, is_now: u64, narrow: bool) -> u64 {
+    if is_now >= was { return is_now - was }
+    let round: u64 = 1 << 32
+    if narrow && was < round && was >= round / 4 * 3 && is_now < round / 4 { return round - was + is_now }
+    is_now
+}
+
+priv fn add_to(mut list: Vec<Bucket>, t: i64, name: str, rx: u64, tx: u64) {
+    if list.len() > 0 {
+        let i: u64 = list.len() - 1
+        if list[i].name == name && list[i].t == t { list[i].rx = std.u64.saturating_add(list[i].rx, rx); list[i].tx = std.u64.saturating_add(list[i].tx, tx); return }
+    }
+    list.push(Bucket { t, name: name.clone(), rx, tx })
+}
+
+priv fn drop_before(mut list: Vec<Bucket>, t: i64) { let kept: Vec<Bucket> = []; for b in list { if b.t >= t { kept.push(b.clone()) } }; list = kept }
+priv fn keep_last(mut list: Vec<Bucket>, n: u64) { if list.len() > n { let kept: Vec<Bucket> = []; for i in list.len() - n..list.len() { kept.push(list[i].clone()) }; list = kept } }
+
+/// Counts the traffic in `s` since each interface was last seen. The first sight of an interface
+/// only notes where its counters stand.
+pub fn absorb(mut t: Traffic, s: Sample, m: Moment) {
+    let narrow: bool = !s.machine.contains("64") && s.machine != "s390x"
+    let day: str = iso(m.date)
+    let month: str = day[0..7].clone()
+    let year: str = day[0..4].clone()
+    // Periods begin on local clock time, and the same hour twice in autumn is two periods.
+    let hour_start: i64 = s.time - (m.second % 3600).to_i64()
+    let five_start: i64 = s.time - (m.second % 300).to_i64()
+    for l in s.lines_of("net") {
+        if l.v.len() < 19 { continue }
+        let (.Some(rx), .Some(tx)) = (l.v[2], l.v[3]) else { continue }
+        let found: Option<u64> = for i in 0..t.ifaces.len() { if t.ifaces[i].name == l.n { break .Some(i) } } else { .None }
+        let .Some(i) = found else {
+            t.ifaces.push(TrafficIface { name: l.n.clone(), physical: l.v[18] == .Some(1), rx_seen: rx, tx_seen: tx, boot: s.boot.clone(), since: s.time, updated: s.time })
+            continue
+        }
+        let same: bool = t.ifaces[i].boot == s.boot
+        let down: u64 = if same { traffic_grown(t.ifaces[i].rx_seen, rx, narrow) } else { rx }
+        let up: u64 = if same { traffic_grown(t.ifaces[i].tx_seen, tx, narrow) } else { tx }
+        t.ifaces[i].physical = l.v[18] == .Some(1)
+        t.ifaces[i].rx_seen = rx; t.ifaces[i].tx_seen = tx
+        t.ifaces[i].boot = s.boot.clone()
+        t.ifaces[i].updated = s.time
+        t.ifaces[i].rx = std.u64.saturating_add(t.ifaces[i].rx, down)
+        t.ifaces[i].tx = std.u64.saturating_add(t.ifaces[i].tx, up)
+        add_to(mut t.ifaces[i].fives, five_start, day, down, up)
+        add_to(mut t.ifaces[i].hours, hour_start, day, down, up)
+        add_to(mut t.ifaces[i].days, 0, day, down, up)
+        add_to(mut t.ifaces[i].months, 0, month, down, up)
+        add_to(mut t.ifaces[i].years, 0, year, down, up)
+        drop_before(mut t.ifaces[i].fives, s.time - KEEP_FIVES)
+        drop_before(mut t.ifaces[i].hours, s.time - KEEP_HOURS)
+        keep_last(mut t.ifaces[i].days, KEEP_DAYS)
+        keep_last(mut t.ifaces[i].months, KEEP_MONTHS)
+        // The busiest days, today among them as it grows.
+        let today: Bucket = t.ifaces[i].days[t.ifaces[i].days.len() - 1].clone()
+        let top: Vec<Bucket> = [today]
+        for b in t.ifaces[i].top { if b.name != day { top.push(b.clone()) } }
+        top.sort_by(|a: Bucket, b: Bucket| -> Ordering { std.u64.saturating_add(b.rx, b.tx).cmp(std.u64.saturating_add(a.rx, a.tx)) })
+        t.ifaces[i].top = []
+        for k in 0..std.num.min<u64>(top.len(), KEEP_TOP) { t.ifaces[i].top.push(top[k].clone()) }
+    }
+}
+
+pub fn read_traffic(path: str) -> Option<Traffic> needs { std.sys.Fs } {
+    let text: str = read_file(path)?
+    let t: Option<Traffic> = try std.json.decode<Traffic>(text)
+    let got: Traffic = t?
+    if got.v == 1 { .Some(got) } else { .None }
+}
+
+/// The recorded traffic, this account's first and then the system's, brought up to date with the
+/// counters as they are. `None` until something has been recorded.
+pub fn current_traffic(root: bool) -> Option<(Traffic, str)> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, Probe, procs.Procs } {
+    for dir in history_dirs(root) {
+        if read_traffic("$dir/$TRAFFIC_FILE") is .Some(t) {
+            let now: Traffic = t
+            let s: Sample = take_sample(["net"])
+            absorb(mut now, s, moment(s.time))
+            return .Some((now, dir.clone()))
+        }
+    }
+    .None
+}
+
+/// The period named `name`, or nothing counted.
+pub fn period(list: [Bucket], name: str) -> (u64, u64) { for b in list { if b.name == name { return (b.rx, b.tx) } }; (0, 0) }
+
+/// One interface's totals as they stand.
+pub struct Totals { pub name: str, pub today: (u64, u64), pub month: (u64, u64), pub top: Option<(str, u64)> }
+
+/// Totals for the live screen: `t` brought up to date with the counters just read, without
+/// changing it.
+pub fn totals_now(t: Traffic, nets: [NetCounters], boot: str, machine: str, time: i64, m: Moment) -> Vec<Totals> {
+    let s: Sample = Sample { time, up_ns: 0, boot: boot.clone(), node: "", system: "", release: "", machine: machine.clone(), cpus: 0, sets: [LineSet { id: "net", lines: [] }] }
+    for n in nets {
+        let v: Vec<Option<u64>> = Vec.filled<Option<u64>>(19, .None)
+        v[2] = .Some(n.rx_bytes); v[3] = .Some(n.tx_bytes); v[18] = .Some(if n.physical { 1 } else { 0 })
+        s.sets[0].lines.push(Counters { n: n.name.clone(), v })
+    }
+    let now: Traffic = Traffic {}
+    for i in t.ifaces {
+        now.ifaces.push(TrafficIface {
+            name: i.name.clone(), physical: i.physical, rx_seen: i.rx_seen, tx_seen: i.tx_seen, boot: i.boot.clone(), since: i.since, updated: i.updated,
+            days: if i.days.len() > 0 { [i.days[i.days.len() - 1].clone()] } else { [] }, months: if i.months.len() > 0 { [i.months[i.months.len() - 1].clone()] } else { [] }, top: if i.top.len() > 0 { [i.top[0].clone()] } else { [] },
+        })
+    }
+    absorb(mut now, s, m)
+    let day: str = iso(m.date)
+    let month: str = day[0..7].clone()
+    let out: Vec<Totals> = []
+    for i in now.ifaces {
+        out.push(Totals { name: i.name.clone(), today: period(i.days, day), month: period(i.months, month), top: if i.top.len() > 0 { .Some((i.top[0].name.clone(), i.top[0].rx + i.top[0].tx)) } else { .None } })
+    }
+    out
+}
+
+pub fn totals_of(list: [Totals], name: str) -> Option<Totals> { for t in list { if t.name == name { return .Some(Totals { name: t.name.clone(), today: t.today, month: t.month, top: match t.top { .Some(x) => .Some((x.0.clone(), x.1)), .None => .None } }) } }; .None }
+
+/// What this month will come to at the rate so far. `None` in the first day of counting, when a
+/// guess would mean little.
+pub fn month_estimate(so_far: u64, since: i64, now: i64, m: Moment) -> Option<u64> {
+    let first: std.time.Date = std.time.add_days(m.date, 1 - m.date.day.to_i64())
+    let start: i64 = std.time.days_from_civil(first) * 86400 - m.offset
+    let end: i64 = std.time.days_from_civil(std.time.add_months(first, 1)) * 86400 - m.offset
+    let counted: i64 = now - (if since > start { since } else { start })
+    if counted < 86400 { return .None }
+    .Some(so_far + (so_far.to_f64() * (end - now).to_f64() / counted.to_f64()).to_u64())
+}

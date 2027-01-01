@@ -17,12 +17,16 @@ test "help names the command that was typed" {
     }
 }
 
-test "only working commands are listed, and later ones say so" {
+test "help lists every command" {
     let text = help_text("bstat")
-    for later in ["record", "--export"] { assert !text.contains(later) }
+    for c in ["disk", "mem", "io", "cpu", "proc", "net", "record", "--export", "--shares"] { assert text.contains(c) }
+}
+
+test "recording with nowhere to write says so" {
     provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty, FakeProbe, FakeProcs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-        assert run("bstat", ["record"]) == 2
-        assert run("bstat", ["-u", "1"]) == 2
-        assert std.sys.Stdio.Capture.stderr_text()?.contains("later release")
+        // Root always has /var/log; anyone else needs a home folder.
+        if am_root() { assert run("bstat", ["record"]) == 0; return }
+        assert run("bstat", ["record"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("bstat record: ")
     }
 }

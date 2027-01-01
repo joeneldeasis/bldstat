@@ -55,8 +55,10 @@ pub fn route_of(args: [str]) -> Route {
     if first == "--help" || first == "help" { return .Help }
     if first == "--version" || first == "-V" { return .Version }
     if tool_named(first) is .Some(tool) { return .Named { tool } }
-    for a in args { if a == "--help" { return .Help } }
     if only_live_options(args) { return .Live }
+    // Reports have help of their own.
+    if first.starts_with("-") && live_option(first) == 0 { return .Report }
+    for a in args { if a == "--help" { return .Help } }
     if first.starts_with("-") { return .Report }
     let digit = first.len() > 0 && first.byte(0) >= '0' && first.byte(0) <= '9'
     if digit { .Report } else { .Unknown { word: first } }

@@ -24,10 +24,17 @@ priv const FIRST_GAP_MS: u64 = 500
 priv const VOLUME_TRIES: u64 = 20
 
 /// The previous readings, which the next ones are measured against.
-pub struct Collector { pub users: Map<u64, str>, pub procs: procs.Reading, pub system: SystemReading }
+pub struct Collector {
+    pub users: Map<u64, str>, pub procs: procs.Reading, pub system: SystemReading,
+    /// Where recorded traffic may be, what was found, and when it was last looked for.
+    pub dirs: Vec<str> = [], pub traffic: Option<Traffic> = .None, pub looked_ns: Option<u64> = .None,
+}
 
-pub fn Collector.open(threads: bool) -> Collector needs { std.sys.Fs, std.sys.Clock, Probe, procs.Procs } fails { std.sys.IoError } {
-    Collector { users: procs.Procs.users(), procs: procs.Procs.read(threads)?, system: read_system() }
+/// How long recorded traffic is trusted before it is read again.
+priv const TRAFFIC_NS: u64 = 60_000_000_000
+
+pub fn Collector.open(threads: bool, dirs: [str]) -> Collector needs { std.sys.Fs, std.sys.Clock, Probe, procs.Procs } fails { std.sys.IoError } {
+    Collector { users: procs.Procs.users(), procs: procs.Procs.read(threads)?, system: read_system(), dirs: dirs.to_vec() }
 }
 
 pub fn Collector.refresh(mut c: Collector, threads: bool) -> Update needs { std.sys.Fs, std.sys.Clock, Probe, procs.Procs } fails { std.sys.IoError } {
@@ -37,7 +44,19 @@ pub fn Collector.refresh(mut c: Collector, threads: bool) -> Update needs { std.
     let rates: Rates = rates_between(c.system, system)
     let memory: Option<Memory> = read_memory()
     let limits: Limits = match memory { .Some(m) => read_limits(m), .None => Limits {} }
+    let now: u64 = std.sys.Clock.now()
+    if c.looked_ns is .None || now - (c.looked_ns ?? now) > TRAFFIC_NS {
+        c.looked_ns = .Some(now)
+        c.traffic = .None
+        for dir in c.dirs { if read_traffic("$dir/$TRAFFIC_FILE") is .Some(t) { c.traffic = .Some(t); break } }
+    }
+    let totals: Vec<Totals> = []
+    if c.traffic is .Some(t) {
+        let (h, time): (Host, i64) = (host_now(), std.sys.Clock.wall().ns / 1_000_000_000)
+        totals = totals_now(t, system.nets, h.boot, h.machine, time, moment(time))
+    }
     let out: Update = Update {
+        totals,
         rows, rates, limits, memory, pressure: system.pressure, volumes: read_volumes(), hardware: read_hardware(), load: table.load,
         uptime: if table.now_unix > table.boot_unix { (table.now_unix - table.boot_unix).to_u64() } else { 0 },
         default_iface: match system.default_iface { .Some(n) => .Some(n.clone()), .None => .None },
@@ -49,10 +68,10 @@ pub fn Collector.refresh(mut c: Collector, threads: bool) -> Update needs { std.
 
 priv fn nap(ms: u64) needs { std.sys.Clock } { std.time.sleep(std.time.millis(ms.to_i64())) }
 
-priv fn snapshot(name: str, c: LiveCli, move s: Screen) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Probe, procs.Procs } {
+priv fn snapshot(name: str, c: LiveCli, move s: Screen) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, Probe, procs.Procs } {
     let screen: Screen = s
     try {
-        let all: Collector = Collector.open(false)?
+        let all: Collector = Collector.open(false, history_dirs(am_root()))?
         // Start measuring filesystems now, so their answers are ready with the rates.
         let _ = read_volumes()
         let _ = Probe.nvidia()
@@ -87,7 +106,7 @@ priv fn note_result(mut s: Screen, move result: (str, Tone)) { let (text, tone) 
 
 priv fn watch(name: str, settings: Settings, move opened: Screen) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, Probe, procs.Procs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let s: Screen = opened
-    let all: Collector = try { Collector.open(false)? } catch {
+    let all: Collector = try { Collector.open(false, history_dirs(am_root()))? } catch {
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$name: ${terminal.sanitize_visible(path)}: ${reason(kind)}"); return 1 },
     }
     let cfg: tui.RunConfig = tui.RunConfig { alt_screen: true, mouse: true, kitty: true, probes: true }

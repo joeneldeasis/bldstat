@@ -15,7 +15,7 @@ ln -s bldstat "$work/$name/bstat"
 for f in packaging/install.sh packaging/uninstall.sh LICENSE THIRD-PARTY-NOTICES.md README.md CHANGELOG.md; do
     cp "$root/$f" "$work/$name/"
 done
-cp -R "$root/completions" "$root/man" "$work/$name/"
+cp -R "$root/completions" "$root/man" "$root/packaging/timers" "$work/$name/"
 cp -R "$root/third-party/blood" "$work/$name/third-party/"
 # Keep the builder's account name out of the archive, and macOS's ._ files too.
 if tar --version | grep -q GNU; then owner="--owner=0 --group=0 --numeric-owner"; else owner="--no-xattrs --uid 0 --gid 0 --uname root --gname root"; fi

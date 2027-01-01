@@ -1,0 +1,193 @@
+/// Saved history: one file a day with one sample on each line, written by `bstat record`.
+namespace bldstat
+
+// ── time ──
+
+/// A moment in this machine's time zone.
+pub struct Moment { pub date: std.time.Date, pub clock: str, pub second: u64, pub offset: i64 }
+
+pub fn moment(time: i64) -> Moment needs { std.sys.Clock } {
+    let t: std.time.Timestamp = std.time.Timestamp { ns: time * 1_000_000_000 }
+    let offset: i64 = try { std.sys.Clock.zone_offset(t)? } catch { std.sys.IoError { .. } => 0 }
+    let d: std.time.DateTime = std.time.at_offset(t, offset)
+    Moment { date: d.date, clock: std.time.format_time(d.time), second: d.time.hour.to_u64() * 3600 + d.time.minute.to_u64() * 60 + d.time.second.to_u64(), offset }
+}
+
+pub fn iso(d: std.time.Date) -> str { std.time.format_date(d) }
+
+/// `01/02/27`, as the banner has it.
+pub fn short_date(d: std.time.Date) -> str { let s: str = iso(d); "${s[5..7]}/${s[8..10]}/${s[2..4]}" }
+
+/// Seconds into the day of `HH:MM` or `HH:MM:SS`.
+pub fn clock_seconds(text: str) -> Option<u64> {
+    let p: Vec<str> = []
+    for x in text.split(":") { p.push(x.clone()) }
+    if p.len() < 2 || p.len() > 3 { return .None }
+    let (h, m, s): (u64, u64, u64) = (num(p[0])?, num(p[1])?, if p.len() == 3 { num(p[2])? } else { 0 })
+    if h > 24 || m > 59 || s > 59 || (h == 24 && m + s > 0) { .None } else { .Some(h * 3600 + m * 60 + s) }
+}
+
+// ── places ──
+
+pub const SYSTEM_DIR: str = "/var/log/bldstat"
+
+/// Where this account's own history goes. `None` when it has no home folder.
+pub fn own_dir(root: bool) -> Option<str> needs { std.sys.Env } {
+    if root { return .Some(SYSTEM_DIR) }
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(dir) { if dir.starts_with("/") { return .Some("$dir/bldstat") } }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    if home.starts_with("/") { .Some("$home/.local/state/bldstat") } else { .None }
+}
+
+pub fn am_root() -> bool { std.os.current_euid() == .Some(0) }
+
+/// Places to look for history: this account's, then the system's.
+pub fn history_dirs(root: bool) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if own_dir(root) is .Some(d) { out.push(d) }
+    if !out.contains(SYSTEM_DIR) { out.push(SYSTEM_DIR.clone()) }
+    out
+}
+
+/// The date a history file is for, when `name` is one: `2027-01-02.jsonl`, or the same with `.gz`.
+pub fn file_date(name: str) -> Option<std.time.Date> {
+    let rest: str = if name.ends_with(".jsonl") { name[0..name.len() - 6].clone() } else if name.ends_with(".jsonl.gz") { name[0..name.len() - 9].clone() } else { return .None }
+    try std.time.parse_date(rest)
+}
+
+// ── writing ──
+
+pub fn said(path: str, kind: std.sys.IoKind) -> str { "${terminal.sanitize_visible(path)}: ${reason(kind)}" }
+
+/// Adds one sample to the end of `path`. A line cut short by a crash is closed off first, so that
+/// it spoils only itself.
+pub fn append_sample(path: str, s: Sample) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let whole: bool = true
+    let there: bool = std.sys.Fs.exists(path)?
+    if there {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        let tail: std.bytes.Bytes = std.bytes.Bytes.new()
+        let size: u64 = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => 0 }
+        let got: u64 = if size > 0 { try { std.sys.Fs.read_at(fd, size - 1, 1, mut tail)? } catch { std.sys.IoError { .. } => 0 } } else { 0 }
+        std.sys.Fs.close_quiet(fd)
+        if got == 1 { let b: [u8] = tail; whole = b[0] == '\n' }
+    }
+    let text: str = "${if whole { "" } else { "\n" }}${std.json.encode(s)}\n"
+    let fd: std.os.Fd = std.sys.Fs.open(path, .Append)?
+    try { std.sys.Fs.write_all(fd, text)? } catch { std.sys.IoError { kind, path: at } => { std.sys.Fs.close_quiet(fd); fail std.sys.IoError { kind, path: at } } }
+    std.sys.Fs.close_quiet(fd)
+}
+
+/// Packs the days before `today` and removes those more than `keep` days old. Only files named
+/// like history files are touched.
+pub fn tidy(dir: str, today: std.time.Date, keep: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let now: i64 = std.time.days_from_civil(today)
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind is .File {} else { continue }
+        let .Some(date) = file_date(e.name) else { continue }
+        let age: i64 = now - std.time.days_from_civil(date)
+        if age > keep.to_i64() { std.sys.Fs.remove("$dir/${e.name}")?; continue }
+        if age < 1 || e.name.ends_with(".gz") { continue }
+        let plain: Vec<u8> = std.sys.Fs.read("$dir/${e.name}")?
+        std.sys.Fs.write_atomic("$dir/${e.name}.gz", std.compress.gzip.compress(plain))?
+        std.sys.Fs.remove("$dir/${e.name}")?
+    }
+}
+
+/// Save one sample to the history and count network traffic. Meant for a timer.
+@derive(cli.Command)
+pub struct RecordCli {
+    /// Days of history to keep, instead of the setting history_days
+    @cli.Command(value_name: "DAYS") pub keep: Option<u64>,
+    /// Use this settings file
+    @cli.Command(value_name: "FILE") pub config: Option<str>,
+}
+
+pub fn run_record(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, Probe, procs.Procs } {
+    let me: str = "$name record"
+    let c: RecordCli = try { cli.parse_versioned<RecordCli>(me, "", args.to_vec())? } catch { u => return explain(u) }
+    if c.keep is .Some(n) { if n < 1 || n > 3650 { return wrong_usage(me, "--keep takes a number of days from 1 to 3650") } }
+    let (settings, notes) = load_settings(match c.config { .Some(p) => .Some(p.clone()), .None => .None })
+    for n in notes { std.sys.Stdio.eprintln("$me: $n") }
+    let .Some(dir) = own_dir(am_root()) else { std.sys.Stdio.eprintln("$me: no home folder to keep history in; set XDG_STATE_HOME"); return 1 }
+    try { record_to(dir, c.keep ?? settings.history_days)?; 0 } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$me: ${said(path, kind)}"); 1 } }
+}
+
+pub fn record_to(dir: str, keep: u64) needs { std.sys.Fs, std.sys.Clock, Probe, procs.Procs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    // Two recordings at once take turns.
+    let lock: std.sys.Fs.Lock = std.sys.Fs.lock_path_within("$dir/history", std.time.seconds(20))?
+    try { record_locked(dir, keep)? } catch { std.sys.IoError { kind, path } => { lock.release(); fail std.sys.IoError { kind, path } } }
+    lock.release()
+}
+
+priv fn record_locked(dir: str, keep: u64) needs { std.sys.Fs, std.sys.Clock, Probe, procs.Procs } fails { std.sys.IoError } {
+    let s: Sample = take_sample(SETS)
+    let m: Moment = moment(s.time)
+    append_sample("$dir/${iso(m.date)}.jsonl", s)?
+    let totals: str = "$dir/$TRAFFIC_FILE"
+    let known: Option<Traffic> = read_traffic(totals)
+    // Totals that cannot be read are set aside, never written over.
+    if known is .None { let there: bool = std.sys.Fs.exists(totals)?; if there { std.sys.Fs.rename(totals, "$totals.damaged")? } }
+    let t: Traffic = known ?? Traffic {}
+    absorb(mut t, s, m)
+    std.sys.Fs.write_atomic("$dir/$TRAFFIC_FILE", "${std.json.encode(t)}\n")?
+    tidy(dir, m.date, keep)?
+}
+
+// ── reading ──
+
+/// The samples in a history file, oldest first. Lines that make no sense are skipped.
+pub fn read_samples(path: str) -> Vec<Sample> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw: Vec<u8> = std.sys.Fs.read(path)?
+    let unpacked: Option<Vec<u8>> = if path.ends_with(".gz") { try std.compress.gzip.decompress(raw, 1 << 30) } else { .Some(raw) }
+    let .Some(plain) = unpacked else { return [] }
+    let out: Vec<Sample> = []
+    let bytes: [u8] = plain
+    let start: u64 = 0
+    for i in 0..bytes.len() + 1 {
+        if i < bytes.len() && bytes[i] != '\n' { continue }
+        if i > start {
+            let got: Option<Sample> = try std.json.decode_bytes<Sample>(bytes[start..i])
+            if got is .Some(s) { out.push(s) }
+        }
+        start = i + 1
+    }
+    out
+}
+
+/// The day file for `date` in `dir`, packed or not.
+pub fn day_file(dir: str, date: std.time.Date) -> Option<str> needs { std.sys.Fs } {
+    for end in ["jsonl", "jsonl.gz"] { let p: str = "$dir/${iso(date)}.$end"; if on_disk(p) { return .Some(p) } }
+    .None
+}
+
+/// Part of a day to look at, in seconds since midnight, and the least time between samples.
+@derive(Copy)
+pub struct Span { pub from: u64 = 0, pub to: u64 = 86400, pub every: u64 = 0, pub count: Option<u64> = .None }
+
+/// Two samples to report the difference of, by their places in a list, or a restart between them.
+@derive(Copy)
+pub struct Step { pub a: u64, pub b: u64, pub restart: bool }
+
+/// Pairs up the samples that are in `span`. Those before `first` are from the day before, and only
+/// serve as what the first of the day is compared with.
+pub fn steps_in(samples: [Sample], first: u64, span: Span) -> Vec<Step> needs { std.sys.Clock } {
+    let out: Vec<Step> = []
+    let reports: u64 = 0
+    let last: Option<u64> = .None
+    for i in 0..samples.len() {
+        let second: u64 = moment(samples[i].time).second
+        if i < first || last is .None || second < span.from { last = .Some(i); continue }
+        if second > span.to || span.count == .Some(reports) { break }
+        let .Some(was) = last else { continue }
+        let gap: i64 = samples[i].time - samples[was].time
+        let restart: bool = restarted(samples[was], samples[i])
+        // A little early still counts, as timers are not exact.
+        if !restart && (gap <= 0 || gap + span.every.to_i64() / 50 < span.every.to_i64()) { continue }
+        out.push(Step { a: was, b: i, restart })
+        if !restart { reports += 1 }
+        last = .Some(i)
+    }
+    out
+}

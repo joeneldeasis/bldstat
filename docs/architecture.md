@@ -12,7 +12,13 @@ src/
   io, cpu, proc    bstat io, cpu and proc
   cputime          processor time by kind
   hardware         graphics processors and batteries
-  net              bstat net
+  net, shares      bstat net, and its network folders
+  sample           one moment's raw counters, for reports and history
+  activity         each report's columns, worked out from two samples
+  sar              the report options, live or from history
+  history          bstat record, and reading saved days back
+  traffic          traffic totals by five minutes, hour, day, month and year
+  export           CSV, JSON, XML and SVG
   procs/           the process list for each system, signals and priorities
   live             the live screen's loop, and collecting its readings
   screen           what the screen holds and what each key does
@@ -21,6 +27,7 @@ src/
   snapshot         the text and JSON snapshots
   settings         the settings file
   *_tests          tests beside the code they cover
+packaging/   install and uninstall scripts, and the timers for bstat record
 scripts/     checks against df, free, sysstat, the kernel and a real terminal; packaging
 ```
 
@@ -28,6 +35,8 @@ scripts/     checks against df, free, sysstat, the kernel and a real terminal; p
 - **The live screen is pure until the last step.** `Screen.on_event` turns a key into an action, and `paint` draws a
   `Screen` into a grid. Only `live.blood` touches the terminal, which is why tests can press keys and read the screen.
 - **One set of numbers.** The live screen, the snapshots and the commands share the same readers.
+- **History holds counters, not rates.** Any two samples give a rate, so a report can use any interval, and a restart
+  is noticed by its boot id.
 - **Slow filesystems get their own threads.** `native/poll.c` measures each on a detached thread and returns the last
   answer at once.
 - **Text from outside is cleaned before display.** Process names, mount points and arguments can hold terminal

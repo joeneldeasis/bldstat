@@ -18,8 +18,8 @@ files = [p for p in root.rglob('*') if p.is_file() and not any(part in skip for 
 
 # Every option is documented, and nothing is documented that does not exist.
 guide, man = read('docs/commands.md'), read('man/bldstat.1').replace('\\-', '-')
-known = {'--version', '--help'}
-for args in [(), *((c,) for c in COMMANDS)]:
+known = {'--version', '--help', '--now', '--remove-history'} # The last two belong to systemctl and uninstall.sh.
+for args in [(), ('-u',), ('net', '--shares'), *((c,) for c in COMMANDS)]:
     for short, long, _, _ in options(bstat, *args):
         known |= {long}
         for name, text in (('docs/commands.md', guide), ('man/bldstat.1', man)):

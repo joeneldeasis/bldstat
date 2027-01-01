@@ -31,7 +31,7 @@ int32_t bld_proc_extra(int32_t pid, uint64_t *out, uint64_t n);
 int32_t bld_renice(int32_t pid, int32_t nice);
 
 /* One line each: system, host name, release, machine, unix_time as a local date and time, and
-   nanoseconds since the machine started. Returns the length, or -1. */
+   nanoseconds since the machine started, and an id that changes at every start (may be empty). Returns the length, or -1. */
 int64_t bld_host(int64_t unix_time, uint8_t *buf, uint64_t cap);
 
 /* Waits. Returns 1 when Ctrl-C ended the wait, now or during an earlier one. */

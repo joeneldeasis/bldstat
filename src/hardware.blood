@@ -103,10 +103,17 @@ priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
+/// This machine's batteries, on either system.
+pub fn read_batteries() -> Vec<Battery> needs { std.sys.Fs, Probe } {
+    if Probe.snapshot(.Power) is .Some(text) { return parse_darwin_power(text) }
+    let out: Vec<Battery> = []
+    for n in names_in("/sys/class/power_supply") { if read_battery("/sys/class/power_supply/$n") is .Some(b) { out.push(b) } }
+    out
+}
+
 pub fn read_hardware() -> Hardware needs { std.sys.Fs, Probe } {
-    if Probe.snapshot(.Gpu) is .Some(text) { return Hardware { batteries: parse_darwin_power(Probe.snapshot(.Power) ?? ""), gpus: parse_darwin_gpus(text) } }
-    let out: Hardware = Hardware {}
-    for n in names_in("/sys/class/power_supply") { if read_battery("/sys/class/power_supply/$n") is .Some(b) { out.batteries.push(b) } }
+    if Probe.snapshot(.Gpu) is .Some(text) { return Hardware { batteries: read_batteries(), gpus: parse_darwin_gpus(text) } }
+    let out: Hardware = Hardware { batteries: read_batteries() }
     for n in names_in("/sys/class/drm") {
         // `card0` is a card; `card0-HDMI-A-1` is a socket on it.
         if !n.starts_with("card") || num(n[4..]) is .None { continue }

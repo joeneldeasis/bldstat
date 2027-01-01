@@ -63,6 +63,13 @@ jobs:
           dist/bstat cpu -P ALL
           dist/bstat proc
           dist/bstat net
+          dist/bstat -u -r -d -q 1 1
+          dist/bstat net --shares
+          dist/bstat record
+          sleep 2
+          dist/bstat record
+          dist/bstat -u -f
+          dist/bstat net -s
           dist/bstat --json | python3 -m json.tool > /dev/null
       - name: Drive the live screen
         run: scripts/terminal-test.py dist/bstat
@@ -87,10 +94,15 @@ jobs:
           ln -s bldstat dist/bstat
       - name: Compare with df and free
         run: scripts/compare.sh "$PWD/dist/bstat"
-      - name: Compare with iostat, mpstat and pidstat
+      - name: Compare with iostat, mpstat, pidstat and sar
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends sysstat
           scripts/compare-sysstat.py dist/bstat
+          scripts/compare-sar.py dist/bstat
       - name: Compare with the kernel
         run: scripts/live-check.py dist/bstat
+      - name: Check history and traffic totals
+        run: |
+          sudo apt-get install -y --no-install-recommends vnstat
+          sudo scripts/history-check.py dist/bstat

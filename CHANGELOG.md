@@ -5,9 +5,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+### Added
+
+- Reports over time with the options of `sar`, as in `bstat -u -r 1 5`, for processors, memory, disks, filesystems,
+  network, load, interrupts, kernel tables and power.
+- `bstat record`, which saves a sample to history. `-f`, `-s`, `-e`, `-1` and so on read it back.
+- `--export` to CSV, JSON, XML or an SVG chart.
+- `bstat net` by five minutes, hour, day, month, year and busiest days, with totals for today and this month there and
+  on the live screen.
+- `bstat net --shares` for traffic to CIFS and NFS folders on Linux.
+- Timers for systemd and launchd that record every five minutes. They are installed switched off.
+- The setting `history_days`, and `uninstall.sh --remove-history`.
+
+### Changed
+
+- `bstat net -h` shows hours, as in vnStat. Use `--help` for help.
+
 ## [0.2.0] - 2027-01-01
 
-The first version on GitHub. It includes everything listed under 0.1.0.
+Tagged on GitHub without downloads. It includes everything listed under 0.1.0.
 
 ### Added
 
@@ -35,5 +53,6 @@ For Linux and macOS. Never published on its own.
 - A settings file for the live screen.
 - A man page, shell completions, and scripts to install and uninstall.
 
-[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/joeneldeasis/bldstat/releases/tag/v0.2.0
+[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/joeneldeasis/bldstat/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/joeneldeasis/bldstat/tree/v0.2.0

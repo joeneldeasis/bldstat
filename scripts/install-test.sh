@@ -5,7 +5,7 @@
 set -eu
 archive=${1:?usage: scripts/install-test.sh ARCHIVE}
 work=$(mktemp -d)
-export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config"
+export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_STATE_HOME="$work/home/.local/state"
 mkdir -p "$XDG_CONFIG_HOME/bldstat" "$work/unpacked"
 echo 'refresh_seconds = 2' > "$XDG_CONFIG_HOME/bldstat/config.toml"
 tar -xzf "$archive" -C "$work/unpacked"
@@ -20,10 +20,38 @@ for command in "disk -h" "df -h" "mem -h" "free -h" "net --iflist" "--once"; do
     "$p/bin/bstat" $command >/dev/null || fail "'bstat $command' failed"
 done
 "$from/install.sh" --prefix "$p" >/dev/null || fail "installing again failed"
+# The timer runs this copy, and is not switched on.
+if [ "$(uname -s)" = Darwin ]; then
+    plutil -lint -s "$p/share/bldstat/com.bldstat.record.plist" || fail "the launchd file is not valid"
+    grep -qF "<string>$p/bin/bldstat</string>" "$p/share/bldstat/com.bldstat.record.plist" || fail "the launchd file runs something else"
+    [ ! -e "$HOME/Library/LaunchAgents/com.bldstat.record.plist" ] || fail "the timer was switched on"
+else
+    unit=$(find "$p" -name bldstat-record.service)
+    grep -qF "ExecStart=\"$p/bin/bldstat\" record" "$unit" || fail "the systemd service runs something else"
+    if command -v systemd-analyze >/dev/null; then systemd-analyze verify "$unit" "${unit%.service}.timer" || fail "systemd refuses the timer"; fi
+fi
+# As root, history goes to the real /var/log, so it is tried only where there is none.
+kept=$XDG_STATE_HOME/bldstat
+if [ "$(id -u)" = 0 ]; then kept=/var/log/bldstat; fi
+record=no
+if [ "$(id -u)" != 0 ] || [ ! -e "$kept" ]; then
+    record=yes
+    "$p/bin/bstat" record || fail "'bstat record' failed"
+    sleep 2 # Samples are a second apart at least.
+    "$p/bin/bstat" record || fail "recording twice failed"
+    "$p/bin/bstat" -u -f >/dev/null || fail "saved history cannot be read"
+    "$p/bin/bstat" net -s >/dev/null || fail "saved traffic cannot be read"
+fi
 "$p/share/doc/bldstat/uninstall.sh" >/dev/null
 left=$(find "$p" ! -type d)
 [ -z "$left" ] || fail "left behind: $left"
 [ -f "$XDG_CONFIG_HOME/bldstat/config.toml" ] || fail "settings were removed"
+if [ "$record" = yes ]; then
+    [ -f "$kept/traffic.json" ] || fail "history was removed"
+    "$from/install.sh" --prefix "$p" >/dev/null
+    "$p/share/doc/bldstat/uninstall.sh" --remove-history >/dev/null
+    [ ! -e "$kept" ] || fail "history was left behind"
+fi
 
 # Someone else's programs must survive.
 printf '#!/bin/sh\necho other\n' > "$p/bin/bstat"

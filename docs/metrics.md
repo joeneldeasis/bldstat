@@ -62,6 +62,16 @@ fully shows 200%.
 - macOS gives other programs traffic counts rounded to about 1 KB, so a very low speed moves in steps. Its drops are
   the outgoing ones, as in `netstat -d`.
 
+## Reports and traffic totals
+
+- Reports work from two samples of the same counters as `sar` reads: `/proc/stat`, `meminfo`, `vmstat`, `diskstats`,
+  `net/*`, `interrupts`, `pressure/*` and `/sys`. Averages are over the whole time shown, not the mean of the rows.
+- Traffic is the growth of an interface's own counters between two recordings. The first recording of an interface
+  counts nothing. After a restart or a reset, only what the counter shows since then is added.
+- On 32-bit Linux a counter that went past 4 GiB is recognized as such.
+- The **estimate** for a month extends the rate since the month, or the recording, began. It needs a day of counting.
+- An hour or day belongs to the local time at which its samples were taken.
+
 ## Pressure
 
 The share of the last 10 seconds during which at least one task waited for a processor, for memory or for a disk.

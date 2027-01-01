@@ -1,0 +1,178 @@
+namespace bldstat
+
+priv fn known(v: [u64]) -> Vec<Option<u64>> { let out: Vec<Option<u64>> = []; for x in v { out.push(.Some(x)) }; out }
+
+priv fn sample_at(secs: u64, boot: str, move sets: Vec<LineSet>) -> Sample {
+    Sample { time: 1000 + secs.to_i64(), up_ns: secs * 1_000_000_000, boot: boot.clone(), node: "box", system: "Linux", release: "6.1", machine: "x86_64", cpus: 2, sets }
+}
+
+priv fn set_of(id: str, move lines: Vec<Counters>) -> LineSet { LineSet { id: id.clone(), lines } }
+
+priv fn act(key: str) -> Report { for r in all_acts() { if r.key == key { return r.clone() } }; Report { key: "", set: "" } }
+
+/// The figures of the first row, as text.
+priv fn shown(key: str, a: Sample, b: Sample, p: Rows) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in act_rows(act(key), a, b, p) {
+        let line: str = d.n.clone()
+        for it in figures(key, d) { line.push(" ${it.cell.show(Style {})}") }
+        out.push(line)
+    }
+    out
+}
+
+test "processor time is shared out, with guest time inside user time" {
+    let a = sample_at(100, "x", [set_of("cpu", [Counters { n: "0", v: known([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }, Counters { n: "1", v: known([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }])])
+    // user nice system iowait irq softirq steal guest gnice idle
+    let b = sample_at(101, "x", [set_of("cpu", [Counters { n: "0", v: known([10, 2, 3, 5, 1, 1, 8, 10, 0, 60]) }, Counters { n: "1", v: known([0, 0, 0, 0, 0, 0, 0, 0, 0, 100]) }])])
+    assert shown("cpu", a, b, Rows { every_cpu: true }) == ["all 10.00 1.00 2.50 2.50 4.00 80.00", "0 20.00 2.00 5.00 5.00 8.00 60.00", "1 0.00 0.00 0.00 0.00 0.00 100.00"]
+    assert shown("cpu-all", a, b, Rows { cpus: [0], together: false }) == ["0 10.00 2.00 3.00 5.00 8.00 1.00 1.00 10.00 0.00 60.00"]
+}
+
+test "disk figures, over two seconds" {
+    let a = sample_at(100, "x", [set_of("disk", [Counters { n: "sda", v: known([0, 0, 0, 0, 0, 0, 0, 0, 0, 1]) }])])
+    // 10 reads of 40 KiB in all, 30 writes of 120 KiB; 80 ms spent, busy 1 s, queue 4 s
+    let b = sample_at(102, "x", [set_of("disk", [Counters { n: "sda", v: known([10, 40960, 30, 122880, 0, 0, 80_000_000, 1_000_000_000, 4_000_000_000, 1]) }])])
+    assert shown("disk", a, b, Rows {}) == ["sda 20.00 20.00 60.00 0.00 4.00 2.00 2.00 50.00"]
+    assert shown("io", a, b, Rows {}) == [" 20.00 5.00 15.00 0.00 40.00 120.00 0.00"]
+    assert shown("disk", a, b, Rows { devs: ["sdb"] }).len() == 0
+}
+
+test "a reset counter or a new device is unknown, never a spike" {
+    let a = sample_at(100, "x", [set_of("net", [Counters { n: "eth0", v: known([500, 500, 9000, 9000]) }])])
+    let b = sample_at(101, "x", [set_of("net", [Counters { n: "eth0", v: known([10, 600, 100, 9500]) }, Counters { n: "usb0", v: known([7, 7, 7, 7]) }])])
+    let rows = shown("net-dev", a, b, Rows {})
+    assert rows[0].starts_with("eth0 - 100.00 - 0.49 ")
+    assert rows[1].starts_with("usb0 - - - - ")
+}
+
+test "averages weigh counters by time and levels by sample" {
+    let acc: Vec<Running> = []
+    let first = Delta { n: "", tags: [], v: [.Some(100.0), .Some(0.0)], secs: 1.0 }
+    let second = Delta { n: "", tags: [], v: [.Some(100.0), .None], secs: 3.0 }
+    add_rows(mut acc, [first]); add_rows(mut acc, [second])
+    assert figures("tasks", averages(acc, "tasks")[0])[0].cell.show(Style {}) == "50.00"
+    let levels: Vec<Running> = []
+    for x in [1.0f64, 2.0] { add_rows(mut levels, [Delta { n: "", tags: [], v: [.Some(x), .Some(10.0), .Some(x * 100.0), .None, .None, .None], secs: 1.0 }]) }
+    let items = figures("load", averages(levels, "load")[0])
+    assert items[2].cell.show(Style {}) == "1.50"
+    assert items[3].cell.show(Style {}) == "-"
+}
+
+test "memory, swap and paging percentages" {
+    let gib: u64 = 1 << 30
+    // total free available buffers cached committed active inactive dirty anon slab stack tables vmalloc swap swapfree swapcached
+    let s = sample_at(100, "x", [set_of("mem", [Counters { v: known([8 * gib, 2 * gib, 5 * gib, gib, gib, 5 * gib, 0, 0, 0, 0, 2 * gib, 0, 0, 0, 2 * gib, gib, gib / 2]) }])])
+    let mem = shown("memory", s, s, Rows {})[0]
+    assert mem.starts_with(" 2097152 5242880 2097152 25.00 1048576 1048576 5242880 50.00 ")
+    assert shown("swap", s, s, Rows {}) == [" 1048576 1048576 50.00 524288 50.00"]
+    let a = sample_at(100, "x", [set_of("vm", [Counters { v: known([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }])])
+    let b = sample_at(102, "x", [set_of("vm", [Counters { v: known([8, 16, 200, 2, 50, 60, 40, 80, 0, 4]) }])])
+    assert shown("paging", a, b, Rows {}) == [" 4.00 8.00 100.00 1.00 25.00 30.00 20.00 40.00 80.00"]
+    assert shown("swapping", a, b, Rows {}) == [" 0.00 2.00"]
+}
+
+test "sensors below zero, and how far they are into their range" {
+    let s = sample_at(100, "x", [set_of("sensors", [
+        Counters { n: "1", tags: ["temp", "drive"], v: known([ZERO - 5500, ZERO - 10000, ZERO + 90000]) },
+        Counters { n: "1", tags: ["fan", "board"], v: known([1200, 300]) },
+    ])])
+    assert shown("power-temp", s, s, Rows {}) == ["1 -5.50 4.50 drive"]
+    assert shown("power-fan", s, s, Rows {}) == ["1 1200.00 900.00 board"]
+}
+
+test "kernel tables" {
+    let snmp = "Ip: Forwarding InReceives\nIp: 1 77\nTcp: ActiveOpens PassiveOpens\nTcp: 5 6\n"
+    assert snmp_value(snmp, "Ip", "InReceives") == .Some(77)
+    assert snmp_value(snmp, "Tcp", "PassiveOpens") == .Some(6)
+    assert snmp_value(snmp, "Tcp", "Missing") == .None
+    assert snmp_value("Ip: InReceives\n", "Ip", "InReceives") == .None
+    assert named_value("pgpgin 5\npgpgin_x 6\n", "pgpgin") == .Some(5)
+    assert value_after("TCP: inuse 4 orphan 0 tw 9\n", "TCP:", "tw") == .Some(9)
+    let psi = parse_psi("some avg10=1.50 avg60=0.25 avg300=0.00 total=123\nfull avg10=0.10 avg60=0.00 avg300=0.00 total=45\n")
+    assert psi == known([123, 45, 150, 25, 0, 10, 0, 0])
+    assert parse_psi("nonsense\nsome avg10=x total=\n")[2] is .None
+    let soft = parse_softnet("000000ff 00000001 00000002 0 0 0 0 0 0 00000003 00000004 00000005 00000007\nbad\n")
+    assert soft.len() == 1
+    assert soft[0].n == "7"
+    assert soft[0].v == known([255, 1, 2, 3, 4, 5])
+    let serial = parse_serial("serinfo:1.0 driver revision:\n0: uart:16550A port:000003F8 irq:4 tx:38 rx:6 fe:2 RTS|DTR\n1: uart:unknown port:0 irq:3\n")
+    assert serial.len() == 1
+    assert serial[0].v == known([6, 38, 2, 0, 0, 0])
+    assert parse_net_lines("Inter-| Receive\n face |bytes\n eth0:1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n")[0].v == known([2, 10, 1, 9, 7, 16, 8, 3, 11, 14, 4, 12, 15, 6, 5, 13])
+}
+
+test "NFS calls of versions 3 and 4 are added together" {
+    let text = "net 0 0 0 0\nrpc 100 2 0\nproc3 22 0 3 0 0 6 0 8 9 0 0\nproc4 30 0 1 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 19 20 0\n"
+    let v = parse_nfs(text)
+    assert v[0] == .Some(100)
+    assert v[1] == .Some(2)
+    assert v[2] == .Some(8 + 1)
+    assert v[3] == .Some(9 + 2)
+}
+
+test "options whose value may be left out never take the next word" {
+    assert sar_args(["-u", "1", "5"]) == ["--cpu=BASIC", "1", "5"]
+    assert sar_args(["-u", "ALL", "-r", "-S"]) == ["--cpu=ALL", "--memory=BASIC", "-S"]
+    assert sar_args(["-urd", "1"]) == ["--cpu=BASIC", "--memory=BASIC", "-d", "1"]
+    assert sar_args(["-q", "PSI", "-I", "2"]) == ["--load=PSI", "--interrupts=SUM", "2"]
+    assert sar_args(["-n", "DEV", "--cpu"]) == ["-n", "DEV", "--cpu=BASIC"]
+}
+
+priv fn reports_of(args: [str]) -> str {
+    let parsed: Option<SarCli> = try cli.parse_versioned<SarCli>("bstat", "", sar_args(args))
+    let .Some(c) = parsed else { return "refused" }
+    let (got, why) = chosen(c)
+    let keys: Vec<str> = []
+    for r in got { keys.push(r.key.clone()) }
+    if why != "" { why } else { joined(keys, " ") }
+}
+
+test "which reports are asked for" {
+    provide { std.sys.Stdio.Capture } {
+        assert reports_of(["1", "5"]) == "cpu"
+        assert reports_of(["-n", "DEV,TCP", "-d"]) == "disk net-dev net-tcp"
+        assert reports_of(["-q", "ALL"]) == "load pressure-cpu pressure-io pressure-memory"
+        assert reports_of(["--int", "9"]) == "interrupts"
+        assert reports_of(["-n", "FC"]) == "-n does not take 'FC'"
+        assert reports_of(["-j"]) == "refused"
+        let all = reports_of(["-A"])
+        for k in ["cpu-all", "memory-all", "filesystems", "net-eicmp6", "power-usb"] { assert all.contains(k) }
+        assert !all.contains("mounts")
+    }
+}
+
+test "a whole report, from the files to the page" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Env.Empty, FakeProbe, FakeProcs } {
+        plant("/proc/stat", "cpu  0 0 0 0\ncpu0 300 20 100 1500 50 10 20 0 100 10\nctxt 50\nprocesses 7\n")
+        assert run_sar("bstat", ["-v"]) == 1
+        assert run_sar("bstat", ["-u", "0"]) == 2
+        assert run_sar("bstat", ["-P", "7"]) == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("does not have the figures")
+    }
+}
+
+priv const CIFS: str = "Resources in use\nCIFS Session: 1\n\n1) \\\\nas\\films\nSMBs: 9\nBytes read: 4096  Bytes written: 2048\nOpen files: 0 total (local), 0 open on server\nCreates: 5 total 0 failed\nCloses: 4 total 0 failed\nReads: 2 total 0 failed\nWrites: 1 total 0 failed\n\n2) \\\\old\\docs DISCONNECTED\nReads:  3 Bytes: 300\nWrites: 1 Bytes: 100\nOpens: 7 Closes: 6 Deletes: 5\n"
+priv const NFS: str = "device proc mounted on /proc with fstype proc\ndevice nas:/my\\040music mounted on /mnt with fstype nfs4 statvers=1.1\n\tbytes:\t1 2 3 4 500 600 7 8\n\tper-op statistics\n\t        READ: 11 11 0 0 0 0 0 0\n\t       WRITE: 12 12 0 0 0 0 0 0\n\t        OPEN: 1 1 0 0\n\t OPEN_NOATTR: 2 2 0 0\n\t       CLOSE: 3 3 0 0\n\t      REMOVE: 4 4 0 0\n"
+
+test "network folders, in both CIFS layouts and NFS" {
+    let c = parse_cifs(CIFS)
+    assert c.len() == 2
+    assert c[0].name == "\\\\nas\\films"
+    assert c[0].v == [.Some(4096), .Some(2048), .Some(2), .Some(1), .Some(5), .Some(4), .None]
+    assert c[1].v == known([300, 100, 3, 1, 7, 6, 5])
+    let n = parse_mountstats(NFS)
+    assert n.len() == 1
+    assert n[0].name == "nas:/my music"
+    assert n[0].v == known([500, 600, 11, 12, 3, 3, 4])
+    assert parse_cifs("1) \n2) x\nReads: \n").len() == 0
+}
+
+priv fn share_text(s: Share, u: Option<SharesUnit>) -> str { cells(share_items(.None, s, 2.0, u, false), Style {}) }
+
+test "network folder speeds since the start, in the unit asked for" {
+    let s = Share { name: "nas:/x", v: known([2048, 1024, 10, 20, 0, 0, 0]) }
+    assert words(share_text(s, .None))[0] == "1024.00"
+    assert words(share_text(s, .Some(.Kibi)))[0] == "1.00"
+    assert words(share_text(s, .None))[2] == "5.00"
+}

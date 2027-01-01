@@ -1,0 +1,468 @@
+/// One moment's raw counters for the activity reports. Live reports, saved history and exports all
+/// work from samples, so each number is calculated in one place, in `activity.blood`.
+namespace bldstat
+
+/// The counters of one thing: a processor, a disk, an interface, or the whole machine when `n` is
+/// empty. What each place in `v` holds depends on the set the line is in.
+@derive(std.Json)
+pub struct Counters { pub n: str = "", pub tags: Vec<str> = [], pub v: Vec<Option<u64>> = [] }
+
+@derive(std.Json)
+pub struct LineSet { pub id: str, pub lines: Vec<Counters> }
+
+@derive(std.Json)
+pub struct Sample {
+    /// Seconds since 1970.
+    pub time: i64,
+    /// Nanoseconds since the machine started.
+    pub up_ns: u64,
+    /// Different after every start.
+    pub boot: str,
+    pub node: str,
+    pub system: str,
+    pub release: str,
+    pub machine: str,
+    pub cpus: u64,
+    pub sets: Vec<LineSet>,
+}
+
+pub fn Sample.lines_of(s: Sample, id: str) -> Vec<Counters> { for x in s.sets { if x.id == id { return x.lines.clone() } }; [] }
+
+/// How many of a set's values count upwards. The rest are levels, which are averaged rather than
+/// subtracted.
+pub fn counters_in(set: str) -> u64 {
+    match set {
+        "cpu" => 10, "tasks" => 2, "irq" => 1, "disk" => 9, "vm" => 10, "net" => 16, "soft" => 5, "psi" => 2, "tty" => 6, "freq" => 2, "nfs" => 6, "nfsd" => 11,
+        "ip" | "eip" | "icmp" | "eicmp" | "tcp" | "etcp" | "udp" | "ip6" | "eip6" | "icmp6" | "eicmp6" | "udp6" => 32,
+        _ => 0,
+    }
+}
+
+/// Protocol counters: the `-n` word, its set, and each column with the kernel's name for it.
+pub const PROTOCOLS: [(str, str, str); 12] = [
+    ("IP", "ip", "irec/s:InReceives fwddgm/s:ForwDatagrams idel/s:InDelivers orq/s:OutRequests asmrq/s:ReasmReqds asmok/s:ReasmOKs fragok/s:FragOKs fragcrt/s:FragCreates"),
+    ("EIP", "eip", "ihdrerr/s:InHdrErrors iadrerr/s:InAddrErrors iukwnpr/s:InUnknownProtos idisc/s:InDiscards odisc/s:OutDiscards onort/s:OutNoRoutes asmf/s:ReasmFails fragf/s:FragFails"),
+    ("ICMP", "icmp", "imsg/s:InMsgs omsg/s:OutMsgs iech/s:InEchos iechr/s:InEchoReps oech/s:OutEchos oechr/s:OutEchoReps itm/s:InTimestamps itmr/s:InTimestampReps otm/s:OutTimestamps otmr/s:OutTimestampReps iadrmk/s:InAddrMasks iadrmkr/s:InAddrMaskReps oadrmk/s:OutAddrMasks oadrmkr/s:OutAddrMaskReps"),
+    ("EICMP", "eicmp", "ierr/s:InErrors oerr/s:OutErrors idstunr/s:InDestUnreachs odstunr/s:OutDestUnreachs itmex/s:InTimeExcds otmex/s:OutTimeExcds iparmpb/s:InParmProbs oparmpb/s:OutParmProbs isrcq/s:InSrcQuenchs osrcq/s:OutSrcQuenchs iredir/s:InRedirects oredir/s:OutRedirects"),
+    ("TCP", "tcp", "active/s:ActiveOpens passive/s:PassiveOpens iseg/s:InSegs oseg/s:OutSegs"),
+    ("ETCP", "etcp", "atmptf/s:AttemptFails estres/s:EstabResets retrans/s:RetransSegs isegerr/s:InErrs orsts/s:OutRsts"),
+    ("UDP", "udp", "idgm/s:InDatagrams odgm/s:OutDatagrams noport/s:NoPorts idgmerr/s:InErrors"),
+    ("IP6", "ip6", "irec6/s:InReceives fwddgm6/s:OutForwDatagrams idel6/s:InDelivers orq6/s:OutRequests asmrq6/s:ReasmReqds asmok6/s:ReasmOKs imcpck6/s:InMcastPkts omcpck6/s:OutMcastPkts fragok6/s:FragOKs fragcr6/s:FragCreates"),
+    ("EIP6", "eip6", "ihdrer6/s:InHdrErrors iadrer6/s:InAddrErrors iukwnp6/s:InUnknownProtos i2big6/s:InTooBigErrors idisc6/s:InDiscards odisc6/s:OutDiscards inort6/s:InNoRoutes onort6/s:OutNoRoutes asmf6/s:ReasmFails fragf6/s:FragFails itrpck6/s:InTruncatedPkts"),
+    ("ICMP6", "icmp6", "imsg6/s:InMsgs omsg6/s:OutMsgs iech6/s:InEchos iechr6/s:InEchoReplies oechr6/s:OutEchoReplies igmbq6/s:InGroupMembQueries igmbr6/s:InGroupMembResponses ogmbr6/s:OutGroupMembResponses igmbrd6/s:InGroupMembReductions ogmbrd6/s:OutGroupMembReductions irtsol6/s:InRouterSolicits ortsol6/s:OutRouterSolicits irtad6/s:InRouterAdvertisements inbsol6/s:InNeighborSolicits onbsol6/s:OutNeighborSolicits inbad6/s:InNeighborAdvertisements onbad6/s:OutNeighborAdvertisements"),
+    ("EICMP6", "eicmp6", "ierr6/s:InErrors idtunr6/s:InDestUnreachs odtunr6/s:OutDestUnreachs itmex6/s:InTimeExcds otmex6/s:OutTimeExcds iprmpb6/s:InParmProblems oprmpb6/s:OutParmProblems iredir6/s:InRedirects oredir6/s:OutRedirects ipck2b6/s:InPktTooBigs opck2b6/s:OutPktTooBigs"),
+    ("UDP6", "udp6", "idgm6/s:InDatagrams odgm6/s:OutDatagrams noport6/s:NoPorts idgmer6/s:InErrors"),
+]
+
+/// The `column:counter` pairs of one protocol.
+pub fn protocol_columns(list: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for w in words(list) { let p: Vec<str> = w.split(":"); out.push((p[0].clone(), p[1].clone())) }
+    out
+}
+
+/// `/proc/net/snmp`: for each protocol a line of names, then one of values.
+pub fn snmp_value(text: str, proto: str, key: str) -> Option<u64> {
+    let names: Vec<str> = []
+    for line in text.lines() {
+        if !line.starts_with("$proto:") { continue }
+        let w: Vec<str> = words(line)
+        if names.len() == 0 { names = w; continue }
+        for i in 1..names.len() { if names[i] == key { return num_at(w, i) } }
+        return .None
+    }
+    .None
+}
+
+/// A `name value` line, as in `/proc/net/snmp6` and `/proc/vmstat`.
+pub fn named_value(text: str, key: str) -> Option<u64> {
+    for line in text.lines() { if line.starts_with(key) { let w: Vec<str> = words(line); if w.len() > 1 && w[0] == key { return num(w[1]) } } }
+    .None
+}
+
+/// The number after `key` on the line that starts with `head`, as in `TCP: inuse 4 orphan 0`.
+pub fn value_after(text: str, head: str, key: str) -> Option<u64> {
+    for line in text.lines() {
+        if !line.starts_with(head) { continue }
+        let w: Vec<str> = words(line)
+        for i in 1..w.len() { if w[i] == key { return num_at(w, i + 1) } }
+    }
+    .None
+}
+
+priv fn whole(v: Vec<Option<u64>>) -> Vec<Counters> {
+    let any: bool = for x in v { if x is .Some(_) { break true } } else { false }
+    if any { [Counters { v: v.clone() }] } else { [] }
+}
+
+/// `/proc/net/dev`, every counter: packets, bytes, compressed and multicast, then errors.
+pub fn parse_net_lines(text: str) -> Vec<Counters> {
+    let out: Vec<Counters> = []
+    for line in text.lines() {
+        let colon: u64 = for i in 0..line.len() { if line.byte(line.len() - 1 - i) == ':' { break line.len() - 1 - i } } else { continue }
+        let w: Vec<str> = words(line[colon + 1..].clone())
+        if w.len() < 16 { continue }
+        let v: Vec<Option<u64>> = []
+        // rx: bytes packets errs drop fifo frame compressed multicast; tx: bytes packets errs drop fifo colls carrier compressed
+        for i in [1u64, 9, 0, 8, 6, 15, 7, 2, 10, 13, 3, 11, 14, 5, 4, 12] { v.push(num(w[i])) }
+        out.push(Counters { n: line[0..colon].trim().clone(), v })
+    }
+    out
+}
+
+priv fn hex(word: str) -> Option<u64> {
+    let v: u64 = 0
+    if word.len() == 0 || word.len() > 16 { return .None }
+    for i in 0..word.len() {
+        let c: u8 = word.byte(i)
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        v = v * 16 + d.to_u64()
+    }
+    .Some(v)
+}
+
+/// `/proc/net/softnet_stat`, one line of hexadecimal per processor.
+pub fn parse_softnet(text: str) -> Vec<Counters> {
+    let out: Vec<Counters> = []
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() < 11 { continue }
+        out.push(Counters {
+            n: if w.len() > 12 { "${hex(w[12]) ?? out.len()}" } else { "${out.len()}" },
+            v: [hex(w[0]), hex(w[1]), hex(w[2]), hex(w[9]), hex(w[10]), if w.len() > 11 { hex(w[11]) } else { .None }],
+        })
+    }
+    out
+}
+
+/// A `/proc/pressure` file: microseconds stalled for some and for all tasks, then the 10, 60 and
+/// 300 second averages of each in hundredths of a percent.
+pub fn parse_psi(text: str) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = Vec.filled<Option<u64>>(8, .None)
+    for line in text.lines() {
+        let at: u64 = if line.starts_with("some ") { 0 } else if line.starts_with("full ") { 1 } else { continue }
+        for w in words(line) {
+            let kv: Vec<str> = w.split("=")
+            if kv.len() != 2 { continue }
+            let avg: Option<f64> = try std.num.parse_f64(kv[1])
+            let level: Option<u64> = match avg { .Some(f) => if f >= 0.0 { .Some((f * 100.0 + 0.5).to_u64()) } else { .None }, .None => .None }
+            match kv[0] { "total" => out[at] = num(kv[1]), "avg10" => out[2 + at * 3] = level, "avg60" => out[3 + at * 3] = level, "avg300" => out[4 + at * 3] = level, _ => () }
+        }
+    }
+    out
+}
+
+/// `/proc/tty/driver/serial`. Only ports that have carried something list their counts.
+pub fn parse_serial(text: str) -> Vec<Counters> {
+    let out: Vec<Counters> = []
+    for line in text.lines() {
+        let w: Vec<str> = words(line)
+        if w.len() < 2 || !w[0].ends_with(":") || !line.contains(" tx:") { continue }
+        let v: Vec<Option<u64>> = []
+        for key in ["rx:", "tx:", "fe:", "pe:", "brk:", "oe:"] {
+            v.push(for x in w { if x.starts_with(key) { break num(x[key.len()..]) } } else { .Some(0u64) })
+        }
+        out.push(Counters { n: w[0][0..w[0].len() - 1].clone(), v })
+    }
+    out
+}
+
+/// The client's `/proc/net/rpc/nfs`: calls, repeats, then reads, writes, access checks and
+/// attribute reads of versions 3 and 4 together.
+pub fn parse_nfs(text: str) -> Vec<Option<u64>> {
+    let (r, p3, p4): (Vec<str>, Vec<str>, Vec<str>) = (line_words(text, "rpc"), line_words(text, "proc3"), line_words(text, "proc4"))
+    [num_at(r, 1), num_at(r, 2), sum_known([num_at(p3, 8), num_at(p4, 3)]), sum_known([num_at(p3, 9), num_at(p4, 4)]), sum_known([num_at(p3, 6), num_at(p4, 19)]), sum_known([num_at(p3, 3), num_at(p4, 20)])]
+}
+
+/// The server's `/proc/net/rpc/nfsd`: calls, bad calls, packets, UDP, TCP, cache hits and misses,
+/// then the same four operations.
+pub fn parse_nfsd(text: str) -> Vec<Option<u64>> {
+    let (rpc, net, rc): (Vec<str>, Vec<str>, Vec<str>) = (line_words(text, "rpc"), line_words(text, "net"), line_words(text, "rc"))
+    let (p3, ops): (Vec<str>, Vec<str>) = (line_words(text, "proc3"), line_words(text, "proc4ops"))
+    // Version 4 operations are listed by number, after their count.
+    [
+        num_at(rpc, 1), num_at(rpc, 2), num_at(net, 1), num_at(net, 2), num_at(net, 3), num_at(rc, 1), num_at(rc, 2),
+        sum_known([num_at(p3, 8), num_at(ops, 27)]), sum_known([num_at(p3, 9), num_at(ops, 40)]), sum_known([num_at(p3, 6), num_at(ops, 5)]), sum_known([num_at(p3, 3), num_at(ops, 11)]),
+    ]
+}
+
+priv fn line_words(text: str, head: str) -> Vec<str> {
+    for line in text.lines() { if line.starts_with("$head ") { return words(line) } }
+    []
+}
+
+/// The sets a sample can hold.
+pub const SETS: [str; 34] = [
+    "cpu", "tasks", "irq", "disk", "vm", "mem", "huge", "fs", "files", "load", "psi", "tty", "net", "soft", "sock", "sock6", "nfs", "nfsd",
+    "ip", "eip", "icmp", "eicmp", "tcp", "etcp", "udp", "ip6", "eip6", "icmp6", "eicmp6", "udp6", "mhz", "freq", "sensors", "usb",
+]
+
+priv fn disk_lines() -> Vec<Counters> needs { std.sys.Fs, std.sys.Clock, Probe } {
+    let out: Vec<Counters> = []
+    for d in read_io().disks {
+        if d.parent is .Some(_) || !did_anything(d) { continue }
+        let node: str = d.name.replace("/", "!")
+        let real: bool = std.os.target() is .MacOs || on_disk("/sys/block/$node/device")
+        out.push(Counters { n: d.name.clone(), v: [
+            d.read.ios, d.read.bytes, d.write.ios, d.write.bytes, d.discard.ios, d.discard.bytes, sum_known([d.read.ns, d.write.ns, d.discard.ns]), d.busy_ns, d.queue_ns,
+            .Some(if real { 1 } else { 0 }),
+        ] })
+    }
+    out
+}
+
+priv fn net_lines() -> Vec<Counters> needs { std.sys.Fs, Probe } {
+    if Probe.snapshot(.Net) is .Some(text) {
+        let out: Vec<Counters> = []
+        for line in text.lines() {
+            let w: Vec<str> = words(line)
+            if w.len() != 10 { continue }
+            // name, rx bytes packets errors drops, tx bytes packets errors drops, hardware
+            out.push(Counters { n: w[0].clone(), v: [num(w[2]), num(w[6]), num(w[1]), num(w[5]), .None, .None, .None, num(w[3]), num(w[7]), .None, .None, num(w[8]), .None, .None, .None, .None, .None, .None, num(w[9])] })
+        }
+        return out
+    }
+    let text: str = read_file("/proc/net/dev") ?? ""
+    let out: Vec<Counters> = parse_net_lines(text)
+    let nets: Vec<NetCounters> = parse_net_dev(text)
+    mark_physical(mut nets)
+    for l in mut out {
+        let dir: str = "/sys/class/net/${l.n}"
+        l.v.push(number_in("$dir/speed"))
+        l.v.push(match (read_file("$dir/duplex") ?? "").trim() { "full" => .Some(1u64), "half" => .Some(0u64), _ => .None })
+        l.v.push(for n in nets { if n.name == l.n { break .Some(if n.physical { 1u64 } else { 0u64 }) } } else { .Some(0u64) })
+    }
+    out
+}
+
+/// Local filesystems on a device: size, free, available, inodes and free inodes. Network ones are
+/// left out, because asking one whose server has gone would hang.
+priv fn fs_lines() -> Vec<Counters> needs { std.sys.Fs, Probe } {
+    let out: Vec<Counters> = []
+    let mounts: Vec<Mount> = []
+    for m in read_mounts() ?? [] { if !is_dummy(m.fstype) && !m.remote && (m.source.starts_with("/") || m.fstype == "zfs") && !m.fstype.starts_with("fuse") { mounts.push(m.clone()) } }
+    for m in mut mounts { refine_device(mut m) }
+    for i in distinct(mounts, false) {
+        let u: Option<FsUsage> = try Probe.fs_usage(mounts[i].target)
+        let .Some(f) = u else { continue }
+        if f.blocks == 0 { continue }
+        out.push(Counters { n: mounts[i].source.clone(), tags: [mounts[i].target.clone()], v: [times(.Some(f.blocks), f.unit), times(.Some(f.free), f.unit), times(.Some(f.avail), f.unit), .Some(f.files), .Some(f.files_free)] })
+    }
+    out
+}
+
+/// Memory levels in bytes, in the order `memory_items` reads them.
+priv fn mem_lines() -> Vec<Counters> needs { std.sys.Fs, Probe } {
+    let mac: Option<str> = Probe.snapshot(.Memory)
+    let text: str = match mac { .Some(t) => t.clone(), .None => read_file("/proc/meminfo") ?? "" }
+    let b: [u8] = text
+    let v: Vec<Option<u64>> = []
+    if mac is .Some(_) {
+        let available: Option<u64> = match parse_darwin_memory(text) { .Some(m) => .Some(m.available), .None => .None }
+        v = [procs.key_number(b, "MemTotal"), procs.key_number(b, "MemFree"), available, .None, procs.key_number(b, "FileBacked"), .None, procs.key_number(b, "Active"), procs.key_number(b, "Inactive"),
+            .None, .None, .None, .None, .None, .None, procs.key_number(b, "SwapTotal"), procs.key_number(b, "SwapFree"), .None]
+    } else {
+        for key in ["MemTotal", "MemFree", "MemAvailable", "Buffers", "Cached", "Committed_AS", "Active", "Inactive", "Dirty", "AnonPages", "Slab", "KernelStack", "PageTables", "VmallocUsed", "SwapTotal", "SwapFree", "SwapCached"] {
+            v.push(procs.key_number(b, key))
+        }
+    }
+    whole(v)
+}
+
+priv fn load_lines() -> Vec<Counters> needs { std.sys.Fs, Probe, procs.Procs } {
+    if Probe.snapshot(.Cpu) is .Some(_) {
+        let got: Option<procs.Reading> = try procs.Procs.read(false)
+        let .Some(r) = got else { return [] }
+        let (tasks, running): (u64, u64) = (0, 0)
+        for p in r.procs { tasks += p.threads.to_u64(); if p.state is .Running { running += 1 } }
+        let .Some(l) = r.load else { return [] }
+        return [Counters { v: [.Some(running), .Some(tasks), .Some(l.0), .Some(l.1), .Some(l.2), .None] }]
+    }
+    let w: Vec<str> = words((read_file("/proc/loadavg") ?? "").trim())
+    if w.len() < 4 { return [] }
+    let v: Vec<Option<u64>> = []
+    let pair: Vec<str> = w[3].split("/")
+    // This program is one of those running.
+    v.push(match num_at(pair, 0) { .Some(n) => .Some(std.u64.saturating_sub(n, 1)), .None => .None })
+    v.push(num_at(pair, 1))
+    for i in 0..3 { let f: Option<f64> = try std.num.parse_f64(w[i]); v.push(match f { .Some(x) => .Some((x * 100.0 + 0.5).to_u64()), .None => .None }) }
+    v.push(named_value(read_file("/proc/stat") ?? "", "procs_blocked"))
+    [Counters { v }]
+}
+
+/// Processor speeds in kHz.
+priv fn mhz_lines() -> Vec<Counters> needs { std.sys.Fs } {
+    let out: Vec<Counters> = []
+    for n in names_in("/sys/devices/system/cpu") {
+        if !n.starts_with("cpu") || num(n[3..]) is .None { continue }
+        if number_in("/sys/devices/system/cpu/$n/cpufreq/scaling_cur_freq") is .Some(khz) { out.push(Counters { n: n[3..].clone(), v: [.Some(khz)] }) }
+    }
+    if out.len() == 0 {
+        let id: str = ""
+        for line in (read_file("/proc/cpuinfo") ?? "").lines() {
+            let kv: Vec<str> = line.split(":")
+            if kv.len() != 2 { continue }
+            if kv[0].trim() == "processor" { id = kv[1].trim().clone() }
+            if kv[0].trim() == "cpu MHz" { let f: Option<f64> = try std.num.parse_f64(kv[1].trim()); if f is .Some(x) { out.push(Counters { n: id.clone(), v: [.Some((x * 1000.0).to_u64())] }) } }
+        }
+    }
+    out.sort_by(|a: Counters, b: Counters| -> Ordering { (num(a.n) ?? 0).cmp(num(b.n) ?? 0) })
+    out
+}
+
+/// Time at each speed, as `speed x time` and time, whose ratio is the average speed.
+priv fn freq_lines() -> Vec<Counters> needs { std.sys.Fs } {
+    let out: Vec<Counters> = []
+    for n in names_in("/sys/devices/system/cpu") {
+        if !n.starts_with("cpu") || num(n[3..]) is .None { continue }
+        let (work, time): (u64, u64) = (0, 0)
+        for line in (read_file("/sys/devices/system/cpu/$n/cpufreq/stats/time_in_state") ?? "").lines() {
+            let w: Vec<str> = words(line)
+            if num_at(w, 0) is .Some(khz) { if num_at(w, 1) is .Some(t) { work = std.u64.saturating_add(work, std.u64.saturating_mul(khz / 1000, t)); time = std.u64.saturating_add(time, t) } }
+        }
+        if time > 0 { out.push(Counters { n: n[3..].clone(), v: [.Some(work), .Some(time)] }) }
+    }
+    out.sort_by(|a: Counters, b: Counters| -> Ordering { (num(a.n) ?? 0).cmp(num(b.n) ?? 0) })
+    out
+}
+
+/// A reading that may be below zero, such as a temperature, kept as an offset from -1,000,000.
+pub const ZERO: u64 = 1_000_000
+
+priv fn signed_in(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let n: Option<i64> = try std.num.parse_i64(read_file(path)?.trim())
+    let v: i64 = n?
+    if v < -1_000_000 || v > 1_000_000_000 { .None } else { .Some((v + 1_000_000).to_u64()) }
+}
+
+/// Fans, temperatures and voltages under `/sys/class/hwmon`, and batteries. Each line is numbered
+/// within its kind; the tags are the kind and the device.
+priv fn sensor_lines() -> Vec<Counters> needs { std.sys.Fs, Probe } {
+    let out: Vec<Counters> = []
+    let (fans, temps, volts): (u64, u64, u64) = (0, 0, 0)
+    for chip in names_in("/sys/class/hwmon") {
+        let dir: str = "/sys/class/hwmon/$chip"
+        let device: str = (read_file("$dir/name") ?? chip).trim().clone()
+        for f in names_in(dir) {
+            if !f.ends_with("_input") { continue }
+            let base: str = f[0..f.len() - 6].clone()
+            if f.starts_with("fan") {
+                fans += 1
+                out.push(Counters { n: "$fans", tags: ["fan", device.clone()], v: [number_in("$dir/$f"), number_in("$dir/${base}_min")] })
+            } else if f.starts_with("temp") {
+                temps += 1
+                out.push(Counters { n: "$temps", tags: ["temp", device.clone()], v: [signed_in("$dir/$f"), signed_in("$dir/${base}_min"), signed_in("$dir/${base}_max")] })
+            } else if f.starts_with("in") {
+                out.push(Counters { n: "$volts", tags: ["in", device.clone()], v: [signed_in("$dir/$f"), signed_in("$dir/${base}_min"), signed_in("$dir/${base}_max")] })
+                volts += 1
+            }
+        }
+    }
+    let batteries: Vec<Battery> = read_batteries()
+    for i in 0..batteries.len() {
+        let b: Battery = batteries[i]
+        out.push(Counters { n: "$i", tags: ["bat", match b.state { .Charging => "Charging", .Discharging => "Discharging", .Plugged => "Plugged in", .Unknown => "-" }], v: [.Some(b.percent)] })
+    }
+    out
+}
+
+priv fn usb_text(path: str) -> str needs { std.sys.Fs } { let s: str = (read_file(path) ?? "").trim().clone(); if s.len() == 0 { "-" } else { s } }
+
+priv fn usb_lines() -> Vec<Counters> needs { std.sys.Fs } {
+    let out: Vec<Counters> = []
+    for n in names_in("/sys/bus/usb/devices") {
+        // `1-2` is a device; `1-2:1.0` is one of its interfaces and `usb1` a root hub.
+        if n.contains(":") || n.starts_with("usb") { continue }
+        let dir: str = "/sys/bus/usb/devices/$n"
+        let power: str = usb_text("$dir/bMaxPower").replace("mA", "")
+        out.push(Counters { n: n.split("-")[0].clone(), tags: [usb_text("$dir/idVendor"), usb_text("$dir/idProduct"), usb_text("$dir/manufacturer"), usb_text("$dir/product")], v: [num(power)] })
+    }
+    out
+}
+
+/// The lines of one set. Empty where this system does not have it.
+priv fn read_set(id: str) -> Vec<Counters> needs { std.sys.Fs, std.sys.Clock, Probe, procs.Procs } {
+    for p in PROTOCOLS {
+        if p.1 != id { continue }
+        let six: bool = p.0.ends_with("6")
+        let text: str = read_file(if six { "/proc/net/snmp6" } else { "/proc/net/snmp" }) ?? ""
+        let family: str = match id { "ip" | "eip" => "Ip", "icmp" | "eicmp" => "Icmp", "tcp" | "etcp" => "Tcp", "udp" => "Udp", "ip6" | "eip6" => "Ip6", "udp6" => "Udp6", _ => "Icmp6" }
+        let v: Vec<Option<u64>> = []
+        for c in protocol_columns(p.2) { v.push(if six { named_value(text, "$family${c.1}") } else { snmp_value(text, family, c.1) }) }
+        return whole(v)
+    }
+    match id {
+        "cpu" => { let out: Vec<Counters> = []; for c in parse_cpu_times(cpu_text()) { out.push(Counters { n: "${c.id}", v: c.ticks.clone() }) }; out },
+        "tasks" => { let t: str = read_file("/proc/stat") ?? ""; whole([named_value(t, "processes"), named_value(t, "ctxt")]) },
+        "irq" => {
+            let out: Vec<Counters> = whole([parse_intr(read_file("/proc/stat") ?? "")])
+            for l in mut out { l.n = "sum" }
+            for r in parse_irqs(read_file("/proc/interrupts") ?? "").rows { let n: u64 = 0; for c in r.1 { n = std.u64.saturating_add(n, c) }; out.push(Counters { n: r.0.clone(), v: [.Some(n)] }) }
+            out
+        },
+        "disk" => disk_lines(),
+        "vm" => {
+            let t: str = read_file("/proc/vmstat") ?? ""
+            let v: Vec<Option<u64>> = []
+            for k in ["pgpgin", "pgpgout", "pgfault", "pgmajfault", "pgfree", "pgscan_kswapd", "pgscan_direct"] { v.push(named_value(t, k)) }
+            v.push(sum_known([named_value(t, "pgsteal_kswapd"), named_value(t, "pgsteal_direct")]))
+            v.push(named_value(t, "pswpin")); v.push(named_value(t, "pswpout"))
+            whole(v)
+        },
+        "mem" => mem_lines(),
+        "huge" => {
+            let t: str = read_file("/proc/meminfo") ?? ""
+            let b: [u8] = t
+            let v: Vec<Option<u64>> = []
+            for k in ["HugePages_Total", "HugePages_Free", "HugePages_Rsvd", "HugePages_Surp"] { v.push(times(procs.key_number(b, k), procs.key_number(b, "Hugepagesize") ?? 0)) }
+            whole(v)
+        },
+        "fs" => fs_lines(),
+        "files" => {
+            let inodes: Vec<str> = words((read_file("/proc/sys/fs/inode-state") ?? "").trim())
+            whole([num_at(words((read_file("/proc/sys/fs/dentry-state") ?? "").trim()), 1), num_at(words((read_file("/proc/sys/fs/file-nr") ?? "").trim()), 0), grown(num_at(inodes, 1), num_at(inodes, 0)), number_in("/proc/sys/kernel/pty/nr")])
+        },
+        "load" => load_lines(),
+        "psi" => {
+            let out: Vec<Counters> = []
+            for k in ["cpu", "io", "memory"] { for l in whole(parse_psi(read_file("/proc/pressure/$k") ?? "")) { out.push(Counters { n: k.clone(), v: l.v.clone() }) } }
+            out
+        },
+        "tty" => parse_serial(read_file("/proc/tty/driver/serial") ?? ""),
+        "net" => net_lines(),
+        "soft" => parse_softnet(read_file("/proc/net/softnet_stat") ?? ""),
+        "sock" => {
+            let t: str = read_file("/proc/net/sockstat") ?? ""
+            whole([value_after(t, "sockets:", "used"), value_after(t, "TCP:", "inuse"), value_after(t, "UDP:", "inuse"), value_after(t, "RAW:", "inuse"), value_after(t, "FRAG:", "inuse"), value_after(t, "TCP:", "tw")])
+        },
+        "sock6" => {
+            let t: str = read_file("/proc/net/sockstat6") ?? ""
+            whole([value_after(t, "TCP6:", "inuse"), value_after(t, "UDP6:", "inuse"), value_after(t, "RAW6:", "inuse"), value_after(t, "FRAG6:", "inuse")])
+        },
+        "nfs" => whole(parse_nfs(read_file("/proc/net/rpc/nfs") ?? "")),
+        "nfsd" => whole(parse_nfsd(read_file("/proc/net/rpc/nfsd") ?? "")),
+        "mhz" => mhz_lines(),
+        "freq" => freq_lines(),
+        "sensors" => sensor_lines(),
+        "usb" => usb_lines(),
+        _ => [],
+    }
+}
+
+/// Reads the sets named in `wanted`.
+pub fn take_sample(wanted: [str]) -> Sample needs { std.sys.Fs, std.sys.Clock, Probe, procs.Procs } {
+    let time: i64 = std.sys.Clock.wall().ns / 1_000_000_000
+    let h: Host = host_now()
+    let out: Sample = Sample {
+        time, up_ns: h.uptime_ns, boot: h.boot.clone(), node: h.node.clone(), system: h.system.clone(), release: h.release.clone(), machine: h.machine.clone(),
+        cpus: parse_cpu_times(cpu_text()).len(), sets: [],
+    }
+    for id in wanted {
+        let lines: Vec<Counters> = read_set(id)
+        if lines.len() > 0 { out.sets.push(LineSet { id: id.clone(), lines }) }
+    }
+    out
+}
+
+/// Whether the machine started again between two samples.
+pub fn restarted(a: Sample, b: Sample) -> bool { a.boot != b.boot || b.up_ns < a.up_ns }

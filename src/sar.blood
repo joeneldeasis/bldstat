@@ -1,0 +1,449 @@
+/// `bstat -u`, `-d`, `-n DEV` and the rest: system activity, with the options and figures of `sar`.
+namespace bldstat
+
+/// Show system activity, live or from saved history, like sar. Reports can be combined.
+@derive(cli.Command)
+pub struct SarCli {
+    /// Every report
+    @cli.Command(short: "A") pub all: bool,
+    /// Processor use; =ALL shows every kind of time
+    @cli.Command(short: "u", value_name: "ALL", default_missing: "BASIC") pub cpu: Option<str>,
+    /// Processors to show, such as 0,2-4 or ALL
+    @cli.Command(short: "P", value_name: "LIST") pub processors: Option<str>,
+    /// Memory; =ALL adds kernel memory
+    @cli.Command(short: "r", value_name: "ALL", default_missing: "BASIC") pub memory: Option<str>,
+    /// Swap space
+    @cli.Command(short: "S") pub swap: bool,
+    /// Pages swapped in and out
+    @cli.Command(short: "W") pub swapping: bool,
+    /// Paging and page faults
+    @cli.Command(short: "B") pub paging: bool,
+    /// Huge pages
+    @cli.Command(short: "H") pub hugepages: bool,
+    /// Reads and writes of all disks together
+    @cli.Command(short: "b") pub io: bool,
+    /// Each disk
+    @cli.Command(short: "d") pub disk: bool,
+    /// Filesystems; =MOUNT names them by where they are mounted
+    @cli.Command(short: "F", value_name: "MOUNT", default_missing: "DEVICE") pub filesystems: Option<str>,
+    /// Network: DEV, EDEV, SOCK, IP, TCP, UDP and others, or ALL
+    @cli.Command(short: "n", value_name: "KINDS") pub network: Option<str>,
+    /// Waiting tasks and load: LOAD, CPU, IO, MEM, PSI (the last three together) or ALL
+    @cli.Command(short: "q", value_name: "KINDS", default_missing: "LOAD") pub load: Option<str>,
+    /// New processes and switches between them
+    @cli.Command(short: "w") pub tasks: bool,
+    /// Open files and other kernel tables
+    @cli.Command(short: "v") pub files: bool,
+    /// Interrupts: SUM or ALL
+    @cli.Command(short: "I", value_name: "KIND", default_missing: "SUM") pub interrupts: Option<str>,
+    /// Power: CPU, FREQ, FAN, TEMP, IN, BAT, USB or ALL
+    @cli.Command(short: "m", value_name: "KINDS") pub power: Option<str>,
+    /// Serial ports
+    @cli.Command(short: "y") pub tty: bool,
+    /// Only these disks
+    @cli.Command(value_name: "LIST") pub dev: Option<str>,
+    /// Only these filesystems
+    @cli.Command(value_name: "LIST") pub fs: Option<str>,
+    /// Only these network interfaces
+    @cli.Command(value_name: "LIST") pub iface: Option<str>,
+    /// Only these interrupts
+    @cli.Command(long: "int", value_name: "LIST") pub ints: Option<str>,
+    /// Leave out devices that did nothing
+    @cli.Command(short: "z") pub active: bool,
+    /// Same as --human --pretty
+    @cli.Command(short: "h") pub readable: bool,
+    /// Sizes like 1.5M
+    pub human: bool,
+    /// Put device names last
+    @cli.Command(short: "p") pub pretty: bool,
+    /// Decimal places: 0, 1 or 2
+    @cli.Command(value_name: "N") pub dec: Option<u64>,
+    /// Show saved history: today's, or this file or folder
+    @cli.Command(short: "f", value_name: "FILE", default_missing: "-") pub file: Option<str>,
+    /// Show saved history from this time of day on (08:00 when left out)
+    @cli.Command(short: "s", value_name: "HH:MM", default_missing: "08:00") pub start: Option<str>,
+    /// Show saved history up to this time of day (18:00 when left out)
+    @cli.Command(short: "e", value_name: "HH:MM", default_missing: "18:00") pub end: Option<str>,
+    /// Show the saved history of N days ago; -1, -2 and so on for short
+    @cli.Command(value_name: "N") pub days_ago: Option<u64>,
+    /// With saved history, leave at least this many seconds between samples
+    @cli.Command(short: "i", value_name: "SECONDS") pub every: Option<u64>,
+    /// Also save every sample to this file, or to today's history
+    @cli.Command(short: "o", value_name: "FILE", default_missing: "-") pub output: Option<str>,
+    /// Print csv, json, xml or svg (a chart)
+    @cli.Command(value_name: "FORMAT") pub export: Option<str>,
+    /// Print JSON, same as --export json
+    pub json: bool,
+    /// Seconds between reports, and how many to make
+    @cli.Command(positional: true, value_name: "INTERVAL|COUNT") pub rest: Vec<str>,
+}
+
+priv const LONE: str = "AbBdHpSvwWyzh"
+
+priv fn is_clock(w: str) -> bool {
+    let parts: Vec<str> = w.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return false }
+    for i in 0..parts.len() { let n: u64 = num(parts[i]) ?? 99; if parts[i].len() > 2 || n > (if i == 0 { 24 } else { 59 }) { return false } }
+    true
+}
+
+priv fn is_word(w: str) -> bool { w.len() > 0 && w.byte(0) >= 'A' && w.byte(0) <= 'Z' }
+priv fn is_file(w: str) -> bool { w.len() > 0 && w.byte(0) != '-' && num(w) is .None }
+
+/// What an option means when its value is left out. Said outright, so that it cannot take the word after it.
+priv fn unsaid(long: str) -> str { match long { "cpu" | "memory" => "=BASIC", "filesystems" => "=DEVICE", "load" => "=LOAD", "interrupts" => "=SUM", "start" => "=08:00", "end" => "=18:00", "file" | "output" => "=-", _ => "" } }
+
+/// Rewrites `sar`'s short options, some of whose values may be left out, as long ones.
+pub fn sar_args(args: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i += 1
+        if a.starts_with("--") { out.push("$a${unsaid(a[2..])}"); continue }
+        if a.len() < 2 || a.byte(0) != '-' { out.push(a); continue }
+        if num(a[1..]) is .Some(days) { out.push("--days-ago=$days"); continue }
+        // Letters before the last must need no value.
+        let known: bool = for k in 1..a.len() - 1 { if !"${LONE}urqFIfo".contains(a[k..k + 1]) { break false } } else { true }
+        if !known { out.push(a); continue }
+        for k in 1..a.len() {
+            let c: str = a[k..k + 1].clone()
+            let next: str = if k + 1 == a.len() && i < args.len() { args[i].clone() } else { "" }
+            let (long, value): (str, Option<str>) = match c {
+                "u" => ("cpu", if next == "ALL" { .Some("ALL") } else { .None }),
+                "r" => ("memory", if next == "ALL" { .Some("ALL") } else { .None }),
+                "F" => ("filesystems", if next == "MOUNT" { .Some("MOUNT") } else { .None }),
+                "q" => ("load", if is_word(next) { .Some(next.clone()) } else { .None }),
+                "I" => ("interrupts", if is_word(next) { .Some(next.clone()) } else { .None }),
+                "s" => ("start", if is_clock(next) { .Some(next.clone()) } else { .None }),
+                "e" => ("end", if is_clock(next) { .Some(next.clone()) } else { .None }),
+                "f" => ("file", if is_file(next) { .Some(next.clone()) } else { .None }),
+                "o" => ("output", if is_file(next) { .Some(next.clone()) } else { .None }),
+                _ => { out.push("-$c"); continue },
+            }
+            match value { .Some(v) => { out.push("--$long=$v"); i += 1 }, .None => out.push("--$long${unsaid(long)}") }
+        }
+    }
+    out
+}
+
+/// The comma-separated words of an option.
+pub fn comma_list(text: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if text is .Some(t) { for w in t.split(",") { if w.len() > 0 { out.push(w.clone()) } } }
+    out
+}
+
+priv fn unknown_word(option: str, word: str) -> str { "$option does not take '${terminal.sanitize_visible(word)}'" }
+
+/// The reports an invocation asks for, or what is wrong with it.
+pub fn chosen(c: SarCli) -> (Vec<Report>, str) {
+    let keys: Vec<str> = []
+    if c.cpu is .Some(k) {
+        if k != "BASIC" && k != "ALL" { return ([], unknown_word("-u", k)) }
+        keys.push(if k == "ALL" { "cpu-all" } else { "cpu" })
+    }
+    if c.memory is .Some(k) {
+        if k != "BASIC" && k != "ALL" { return ([], unknown_word("-r", k)) }
+        keys.push(if k == "ALL" { "memory-all" } else { "memory" })
+    }
+    if c.filesystems is .Some(k) {
+        if k != "DEVICE" && k != "MOUNT" { return ([], unknown_word("-F", k)) }
+        keys.push(if k == "MOUNT" { "mounts" } else { "filesystems" })
+    }
+    for f in [(c.swap, "swap"), (c.swapping, "swapping"), (c.paging, "paging"), (c.hugepages, "hugepages"), (c.io, "io"), (c.disk, "disk"), (c.tasks, "tasks"), (c.files, "files"), (c.tty, "tty")] { if f.0 { keys.push(f.1.clone()) } }
+    if c.interrupts is .Some(k) { if k != "SUM" && k != "ALL" { return ([], unknown_word("-I", k)) }; keys.push("interrupts") } else if c.ints is .Some(_) { keys.push("interrupts") }
+    for k in comma_list(c.load) {
+        match k {
+            "LOAD" => keys.push("load"), "CPU" => keys.push("pressure-cpu"), "IO" => keys.push("pressure-io"), "MEM" => keys.push("pressure-memory"),
+            "PSI" | "ALL" => { if k == "ALL" { keys.push("load") }; keys.push("pressure-cpu"); keys.push("pressure-io"); keys.push("pressure-memory") },
+            _ => return ([], unknown_word("-q", k)),
+        }
+    }
+    let acts: Vec<Report> = all_acts()
+    for (option, prefix, given) in [("-n", "net-", comma_list(c.network)), ("-m", "power-", comma_list(c.power))] {
+        for k in given {
+            let found: bool = false
+            for r in acts { if r.key.starts_with(prefix) && (k == "ALL" || r.key == "$prefix${std.text.ascii_lower_str(k)}") { keys.push(r.key.clone()); found = true } }
+            if !found { return ([], unknown_word(option, k)) }
+        }
+    }
+    let out: Vec<Report> = []
+    for r in acts {
+        // -A has the fuller form of reports that come in two.
+        let every: bool = c.all && r.key != "cpu" && r.key != "memory" && r.key != "mounts"
+        if every || keys.contains(r.key) || (keys.len() == 0 && !c.all && r.key == "cpu") { out.push(r.clone()) }
+    }
+    (out, "")
+}
+
+/// How reports are printed.
+@derive(Copy)
+pub struct SarLook { pub style: Style, pub pretty: bool }
+
+priv fn name_last(r: Report, look: SarLook) -> bool { r.tail || (look.pretty && (r.label == "DEV" || r.label == "IFACE")) }
+
+priv fn sar_heading(r: Report, time: str, look: SarLook) -> str {
+    let items: Vec<Item> = figures(r.key, Delta { n: "", tags: [], v: [], secs: 0.0 })
+    let last: bool = name_last(r, look)
+    "${pad(time, 11, false)}${if r.label == "" || last { "" } else { pad(r.label, r.width, true) }}${heads(items)}${if last { " ${r.label}" } else { "" }}\n"
+}
+
+priv fn lines_for(r: Report, time: str, rows: [Delta], look: SarLook) -> str {
+    let out: str = ""
+    for d in rows {
+        let name: str = terminal.sanitize_visible(d.n)
+        let last: bool = name_last(r, look)
+        let front: str = if r.label == "" || last { "" } else if name.str_width() >= r.width { " $name" } else { pad(name, r.width, true) }
+        out.push("${pad(time, 11, false)}$front${cells(figures(r.key, d), look.style)}${if last { " $name" } else { "" }}\n")
+    }
+    out
+}
+
+/// Reports whose rows are a list get a heading each time; the others one at the top.
+priv fn is_list(r: Report, p: Rows) -> bool { r.label != "" && (r.label != "CPU" || p.every_cpu || p.cpus.len() > 0) }
+
+/// The rows of one report over one interval.
+pub struct Part { pub report: Report, pub rows: Vec<Delta> }
+
+pub fn sar_json(x: Reading, dec: u64, first: bool) -> str {
+    let out: Vec<str> = ["\"timestamp\": {\"date\": ${json_str(x.date)}, \"time\": ${json_str(x.clock)}, \"interval\": ${std.text.fmt_f64_fixed_ties_even(x.secs, 2)}}"]
+    for p in x.parts {
+        let rows: Vec<str> = []
+        for d in p.rows {
+            let f: Vec<str> = json_items(figures(p.report.key, d), dec)
+            rows.push(if p.report.label == "" { "{${joined(f, ", ")}}" } else { "{${json_str(std.text.ascii_lower_str(p.report.label))}: ${json_str(d.n)}, ${joined(f, ", ")}}" })
+        }
+        out.push(if p.report.label == "" { "\"${p.report.key}\": ${if rows.len() > 0 { rows[0].clone() } else { "null" }}" } else { json_rows(p.report.key, rows) })
+    }
+    json_reading(out, first)
+}
+
+pub fn sets_for(reports: [Report]) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in reports { if !out.contains(r.set) { out.push(r.set.clone()) } }
+    out
+}
+
+/// The machine a sample came from, at the time it was taken.
+pub fn host_of(s: Sample) -> Host needs { std.sys.Clock } {
+    let m: Moment = moment(s.time)
+    Host { system: s.system.clone(), node: s.node.clone(), release: s.release.clone(), machine: s.machine.clone(), date: short_date(m.date), clock: m.clock.clone(), uptime_ns: s.up_ns }
+}
+
+priv fn reading_of(parts: [Report], a: Sample, b: Sample, p: Rows) -> Reading needs { std.sys.Clock } {
+    let m: Moment = moment(b.time)
+    let out: Reading = Reading { date: iso(m.date), clock: m.clock.clone(), stamp: stamp_of(b.time), time: b.time, secs: seconds(std.u64.saturating_sub(b.up_ns, a.up_ns)), parts: [] }
+    for r in parts { out.parts.push(Part { report: r.clone(), rows: act_rows(r, a, b, p) }) }
+    out
+}
+
+@derive(Copy)
+priv enum Format { Text, Json, Csv, Xml, Svg }
+
+/// Saved samples to report on. Those before `first` belong to the day before.
+priv struct Saved { pub samples: Vec<Sample>, pub first: u64, pub from: str }
+
+/// Finds the saved history asked for, or says why there is none.
+priv fn find_saved(c: SarCli, root: bool) -> (Option<Saved>, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let today: std.time.Date = moment(std.sys.Clock.wall().ns / 1_000_000_000).date
+    let .Some(day) = std.time.add_days_checked(today, -(std.num.min<u64>(c.days_ago ?? 0, 100_000).to_i64())) else { return (.None, "there is no such day") }
+    let dirs: Vec<str> = history_dirs(root)
+    if c.file is .Some(f) {
+        if f != "-" {
+            let folder: bool = try { let _ = std.sys.Fs.list(f)?; true } catch { std.sys.IoError { .. } => false }
+            if !folder {
+                let samples: Vec<Sample> = try { read_samples(f)? } catch { std.sys.IoError { kind, path } => return (.None, said(path, kind)) }
+                return if samples.len() == 0 { (.None, "${terminal.sanitize_visible(f)}: not a bldstat history file, or empty") } else { (.Some(Saved { samples, first: 0, from: f.clone() }), "") }
+            }
+            dirs = [f.clone()]
+        }
+    }
+    for dir in dirs {
+        let .Some(path) = day_file(dir, day) else { continue }
+        let samples: Vec<Sample> = []
+        if std.time.add_days_checked(day, -1) is .Some(before) {
+            if day_file(dir, before) is .Some(p) {
+                let old: Vec<Sample> = try { read_samples(p)? } catch { std.sys.IoError { .. } => [] }
+                if old.len() > 0 { samples.push(old[old.len() - 1].clone()) }
+            }
+        }
+        let first: u64 = samples.len()
+        let of_day: Vec<Sample> = try { read_samples(path)? } catch { std.sys.IoError { kind, path: at } => return (.None, said(at, kind)) }
+        for s in of_day { samples.push(s.clone()) }
+        return (.Some(Saved { samples, first, from: dir.clone() }), "")
+    }
+    (.None, "no history saved for ${iso(day)}; 'bstat record' saves it")
+}
+
+pub fn run_sar(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, Probe, procs.Procs } {
+    let c: SarCli = try { cli.parse_versioned<SarCli>(name, "", sar_args(args))? } catch { u => return explain(u) }
+    let (reports, why) = chosen(c)
+    if why != "" { return wrong_usage(name, why) }
+    let .Some(t) = timing_of(c.rest) else { return wrong_usage(name, TIMING_HELP) }
+    if c.rest.len() > 0 && t.interval == 0 { return wrong_usage(name, TIMING_HELP) }
+    if (c.dec ?? 2) > 2 { return wrong_usage(name, "--dec takes 0, 1 or 2") }
+    let format: Format = match c.export { .None => if c.json { .Json } else { .Text }, .Some(f) => match f { "json" => .Json, "csv" => .Csv, "xml" => .Xml, "svg" => .Svg, _ => return wrong_usage(name, "--export takes csv, json, xml or svg") } }
+    if c.json && c.export is .Some(_) { if format is .Json {} else { return wrong_usage(name, "--json and --export ask for different formats") } }
+    let look: SarLook = SarLook { style: Style { dec: c.dec ?? 2, human: c.human || c.readable }, pretty: c.pretty || c.readable }
+    if c.file is .Some(_) || c.start is .Some(_) || c.end is .Some(_) || c.days_ago is .Some(_) {
+        let span: Span = Span { every: c.every ?? t.interval, count: t.count }
+        let (from, to) = (clock_seconds(c.start ?? "00:00"), clock_seconds(c.end ?? "24:00"))
+        if from is .None || to is .None { return wrong_usage(name, "-s and -e take a time such as 09:30") }
+        span.from = from ?? 0; span.to = to ?? 86400
+        if span.to <= span.from { return wrong_usage(name, "the time to start at must come before the time to end at") }
+        if c.output is .Some(_) { return wrong_usage(name, "-o saves new samples, so it cannot go with saved history") }
+        let (found, problem) = find_saved(c, am_root())
+        let .Some(saved) = found else { std.sys.Stdio.eprintln("$name: $problem"); return 1 }
+        std.sys.Stdio.eprintln("$name: history from ${terminal.sanitize_visible(saved.from)}")
+        return show_saved(name, c, reports, saved, span, format, look)
+    }
+    if c.every is .Some(_) { return wrong_usage(name, "-i goes with saved history; give the interval on its own, as in '$name -u 5'") }
+    // These are written once, at the end.
+    if t.interval > 0 && t.count is .None && (format is .Csv || format is .Xml || format is .Svg) { return wrong_usage(name, "csv, xml and svg need a count of reports too, as in '$name -u --export csv 1 60'") }
+    follow_sar(name, c, reports, t, format, look)
+}
+
+/// The rows asked for, checked against the processors of the machine in `s`.
+priv fn rows_for(c: SarCli, s: Sample) -> Option<Rows> {
+    let p: Rows = Rows {
+        devs: comma_list(c.dev), fss: comma_list(c.fs), ifaces: comma_list(c.iface), ints: comma_list(c.ints), active: c.active,
+        irq_sum: c.interrupts != .Some("ALL") && !c.all, every_cpu: c.all,
+    }
+    for d in mut p.devs { d = short_device(d) }
+    if c.processors is .Some(text) {
+        let every: Vec<u64> = []
+        for l in s.lines_of("cpu") { if num(l.n) is .Some(n) { every.push(n) } }
+        if every.len() == 0 { for n in 0..s.cpus { every.push(n) } }
+        let k = picked(.Some(text.clone()), every)?
+        p.cpus = k.ids.clone()
+        p.together = k.together
+    }
+    .Some(p)
+}
+
+priv const BAD_CPUS: str = "-P takes ALL or a list of this machine's processors, such as 0,2-3"
+
+priv fn exported(format: Format, h: Host, cpus: u64, readings: [Reading], restarts: [str], breaks: [u64], dec: u64) -> str {
+    match format {
+        .Csv => csv(h.node, readings, dec),
+        .Xml => xml(h, cpus, readings, restarts, dec),
+        .Svg => svg(h, readings, breaks),
+        _ => {
+            let out: str = json_open(h, cpus)
+            for i in 0..readings.len() { out.push(sar_json(readings[i], dec, i == 0)) }
+            let again: Vec<str> = []
+            for r in restarts { again.push(json_str(r)) }
+            out.push("\n\t\t\t],\n\t\t\t\"restarts\": [${joined(again, ", ")}]\n\t\t}\n\t]\n}}\n")
+            out
+        },
+    }
+}
+
+priv fn show_saved(name: str, c: SarCli, reports: [Report], saved: Saved, span: Span, format: Format, look: SarLook) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    let steps: Vec<Step> = steps_in(saved.samples, saved.first, span)
+    let newest: Sample = saved.samples[saved.samples.len() - 1]
+    let .Some(p) = rows_for(c, newest) else { return wrong_usage(name, BAD_CPUS) }
+    if steps.len() == 0 { std.sys.Stdio.eprintln("$name: fewer than two samples were saved in that time, so there is nothing to compare"); return 1 }
+    let kept: Vec<Report> = []
+    for r in reports { let any: bool = for st in steps { if saved.samples[st.b].lines_of(r.set).len() > 0 { break true } } else { false }; if any { kept.push(r.clone()) } }
+    if kept.len() == 0 { std.sys.Stdio.eprintln("$name: the history does not have the figures asked for"); return 1 }
+    let h: Host = host_of(saved.samples[steps[0].b])
+    if format is .Text {} else {
+        let readings: Vec<Reading> = []
+        let (restarts, breaks): (Vec<str>, Vec<u64>) = ([], [])
+        for st in steps {
+            if st.restart { restarts.push(stamp_of(saved.samples[st.b].time - (saved.samples[st.b].up_ns / 1_000_000_000).to_i64())); breaks.push(readings.len()); continue }
+            readings.push(reading_of(kept, saved.samples[st.a], saved.samples[st.b], p))
+        }
+        return emit(exported(format, h, newest.cpus, readings, restarts, breaks, look.style.dec))
+    }
+    if send(banner(h, newest.cpus)) is .Some(code) { return code }
+    for r in kept {
+        let text: str = ""
+        let sums: Vec<Running> = []
+        let open: bool = false
+        for st in steps {
+            if st.restart {
+                if open { text.push(lines_for(r, average_word(r), averages(sums, r.set), look)) }
+                open = false
+                sums = []
+                text.push("\n${pad(moment(saved.samples[st.b].time).clock, 11, false)}     RESTART (${saved.samples[st.b].cpus} CPU)\n")
+                continue
+            }
+            if !open { text.push("\n${sar_heading(r, moment(saved.samples[st.a].time).clock, look)}"); open = true }
+            let rows: Vec<Delta> = act_rows(r, saved.samples[st.a], saved.samples[st.b], p)
+            add_rows(mut sums, rows)
+            text.push(lines_for(r, moment(saved.samples[st.b].time).clock, rows, look))
+        }
+        if open { text.push(lines_for(r, average_word(r), averages(sums, r.set), look)) }
+        if send(text) is .Some(code) { return code }
+    }
+    0
+}
+
+priv fn follow_sar(name: str, c: SarCli, reports: [Report], t: Timing, format: Format, look: SarLook) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, Probe, procs.Procs } {
+    let save_to: Option<str> = .None
+    if c.output is .Some(f) {
+        save_to = .Some(f.clone())
+        if f == "-" {
+            let .Some(dir) = own_dir(am_root()) else { std.sys.Stdio.eprintln("$name: no home folder to keep history in; give -o a file"); return 1 }
+            try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$name: ${said(path, kind)}"); return 1 } }
+            save_to = .Some("$dir/${iso(moment(std.sys.Clock.wall().ns / 1_000_000_000).date)}.jsonl")
+        }
+    }
+    let sets: Vec<str> = if save_to is .Some(_) { SETS.to_vec() } else { sets_for(reports) }
+    let last: Sample = take_sample(sets)
+    let h: Host = host_of(last)
+    let .Some(p) = rows_for(c, last) else { return wrong_usage(name, BAD_CPUS) }
+    let kept: Vec<Report> = []
+    for r in reports { if last.lines_of(r.set).len() > 0 { kept.push(r.clone()) } }
+    if kept.len() == 0 { std.sys.Stdio.eprintln("$name: this system does not have the figures asked for"); return 1 }
+    if save_sample(name, save_to, last) is .Some(code) { return code }
+    let (stream, text_out): (bool, bool) = (format is .Json, format is .Text)
+    if stream || text_out { if send(if stream { json_open(h, last.cpus) } else { banner(h, last.cpus) }) is .Some(code) { return code } }
+    // With nothing said, one second answers the question.
+    let pace: Pace = Pace.begin(Timing { interval: if t.interval == 0 { 1 } else { t.interval }, count: .None }, if t.interval == 0 { .Some(1) } else { t.count })
+    let sums: Vec<Vec<Running>> = []
+    for _ in kept { sums.push([]) }
+    let readings: Vec<Reading> = []
+    let first: bool = true
+    let clock: str = h.clock.clone()
+    loop {
+        if !pace.wait() { break }
+        let now: Sample = take_sample(sets)
+        if save_sample(name, save_to, now) is .Some(code) { return code }
+        let r: Reading = reading_of(kept, last, now, p)
+        last = now
+        if !stream && !text_out { readings.push(r); first = false; continue }
+        let text: str = ""
+        if stream { text = sar_json(r, look.style.dec, first) } else {
+            for i in 0..kept.len() {
+                add_rows(mut sums[i], r.parts[i].rows)
+                if first || kept.len() > 1 || is_list(kept[i], p) { text.push("\n${sar_heading(kept[i], clock, look)}") }
+                text.push(lines_for(kept[i], r.clock, r.parts[i].rows, look))
+            }
+        }
+        if send(text) is .Some(code) { return code }
+        first = false
+        clock = r.clock.clone()
+    }
+    if stream { return emit(JSON_CLOSE) }
+    if !text_out { return emit(exported(format, h, last.cpus, readings, [], [], look.style.dec)) }
+    if t.interval == 0 || first { return 0 }
+    let text: str = ""
+    for i in 0..kept.len() { text.push(average_text(kept[i], sums[i], kept.len() > 1, p, look)) }
+    emit(text)
+}
+
+priv fn save_sample(name: str, path: Option<str>, s: Sample) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio } {
+    let file: str = path?
+    try { append_sample(file, s)?; .None } catch { std.sys.IoError { kind, path: at } => { std.sys.Stdio.eprintln("$name: ${said(at, kind)}"); .Some(1) } }
+}
+
+priv fn average_word(r: Report) -> str { if r.set == "fs" { "Summary:" } else { "Average:" } }
+
+priv fn average_text(r: Report, sums: [Running], several: bool, p: Rows, look: SarLook) -> str {
+    let word: str = average_word(r)
+    "${if several || is_list(r, p) { "\n${sar_heading(r, word, look)}" } else { "" }}${lines_for(r, word, averages(sums, r.set), look)}"
+}

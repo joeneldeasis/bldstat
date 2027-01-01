@@ -1,0 +1,236 @@
+/// `--export`: activity reports as CSV, XML or an SVG chart. JSON is in `sar.blood`, as `--json`
+/// prints it while it measures.
+namespace bldstat
+
+/// The reports of one interval, and when it ended.
+pub struct Reading { pub date: str, pub clock: str, pub stamp: str, pub time: i64, pub secs: f64, pub parts: Vec<Part> }
+
+/// `2027-01-02T09:30:00+08:00`
+pub fn stamp_of(time: i64) -> str needs { std.sys.Clock } {
+    let m: Moment = moment(time)
+    let away: u64 = (if m.offset < 0 { -m.offset } else { m.offset }).to_u64() / 60
+    "${iso(m.date)}T${m.clock}${if m.offset < 0 { "-" } else { "+" }}${two(away / 60)}:${two(away % 60)}"
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv fn short(v: f64, dec: u64) -> str { std.text.fmt_f64_fixed_ties_even(v, dec) }
+
+// ── CSV ──
+
+priv fn csv_field(s: str) -> str {
+    if s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r") { "\"${s.replace("\"", "\"\"")}\"" } else { s.clone() }
+}
+
+/// One table for each report, with a blank line between them. An unknown figure is left empty.
+pub fn csv(node: str, readings: [Reading], dec: u64) -> str {
+    let out: str = ""
+    if readings.len() == 0 { return out }
+    for k in 0..readings[0].parts.len() {
+        let r: Report = readings[0].parts[k].report
+        if k > 0 { out.push("\n") }
+        let titles: Vec<str> = ["host", "time", "interval"]
+        if r.label != "" { titles.push(std.text.ascii_lower_str(r.label)) }
+        for it in figures(r.key, Delta { n: "", tags: [], v: [], secs: 0.0 }) { titles.push(it.head.clone()) }
+        out.push("${joined(titles, ",")}\n")
+        for x in readings {
+            for d in x.parts[k].rows {
+                let line: Vec<str> = [csv_field(node), x.stamp.clone(), short(x.secs, 2)]
+                if r.label != "" { line.push(csv_field(d.n)) }
+                for it in figures(r.key, d) { let s: str = it.cell.show(Style { dec }); line.push(if s == "-" { "" } else { csv_field(s) }) }
+                out.push("${joined(line, ",")}\n")
+            }
+        }
+    }
+    out
+}
+
+// ── XML ──
+
+/// Text made safe for XML, which cannot hold control characters at all.
+pub fn xml_text(s: str) -> str {
+    terminal.sanitize_visible(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+pub fn xml(h: Host, cpus: u64, readings: [Reading], restarts: [str], dec: u64) -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<bldstat>\n  <host nodename=\"${xml_text(h.node)}\" sysname=\"${xml_text(h.system)}\" release=\"${xml_text(h.release)}\" machine=\"${xml_text(h.machine)}\" cpus=\"$cpus\"/>\n"
+    for x in readings {
+        out.push("  <reading time=\"${x.stamp}\" interval=\"${short(x.secs, 2)}\">\n")
+        for p in x.parts {
+            out.push("    <report name=\"${p.report.key}\">\n")
+            for d in p.rows {
+                out.push("      <row${if p.report.label == "" { "" } else { " name=\"${xml_text(d.n)}\"" }}>\n")
+                for it in figures(p.report.key, d) {
+                    let s: str = it.cell.show(Style { dec })
+                    // An unknown figure has no value.
+                    out.push("        <figure name=\"${xml_text(it.head)}\"${if s == "-" { "" } else { " value=\"${xml_text(s)}\"" }}/>\n")
+                }
+                out.push("      </row>\n")
+            }
+            out.push("    </report>\n")
+        }
+        out.push("  </reading>\n")
+    }
+    for r in restarts { out.push("  <restart time=\"$r\"/>\n") }
+    out.push("</bldstat>\n")
+    out
+}
+
+// ── SVG ──
+
+/// What a report is about, as a heading.
+pub fn report_title(key: str) -> str {
+    for p in PROTOCOLS { if key == "net-${p.1}" { return "Network: ${p.0}" } }
+    let s: str = match key {
+        "cpu" | "cpu-all" => "Processor use", "tasks" => "New processes and switches", "interrupts" => "Interrupts", "swapping" => "Swapping", "paging" => "Paging", "io" => "All disks together",
+        "memory" | "memory-all" => "Memory", "swap" => "Swap space", "hugepages" => "Huge pages", "filesystems" | "mounts" => "Filesystem", "files" => "Kernel tables", "load" => "Load",
+        "pressure-cpu" => "Processor pressure", "pressure-io" => "Disk pressure", "pressure-memory" => "Memory pressure", "disk" => "Disk", "net-dev" => "Network interface", "net-edev" => "Network errors",
+        "net-nfs" => "NFS client", "net-nfsd" => "NFS server", "net-sock" => "Sockets", "net-sock6" => "IPv6 sockets", "net-soft" => "Network processing", "tty" => "Serial port",
+        "power-cpu" => "Processor speed", "power-freq" => "Average processor speed", "power-fan" => "Fan", "power-temp" => "Temperature", "power-in" => "Voltage", "power-bat" => "Battery", "power-usb" => "USB device",
+        _ => key,
+    }
+    s.clone()
+}
+
+/// One figure over time. A point is missing where it was unknown.
+pub struct Series { pub name: str, pub points: Vec<Option<f64>> }
+
+priv const HUES: u64 = 8
+
+/// The next round number: 1, 2, 2.5 or 5 times a power of ten.
+pub fn round_up(v: f64) -> f64 {
+    if !(v > 0.0) { return 1.0 }
+    let unit: f64 = 1.0
+    while unit < v { unit = unit * 10.0 }
+    while unit / 10.0 >= v { unit = unit / 10.0 }
+    for part in [0.1f64, 0.2, 0.25, 0.5] { if unit * part >= v { return unit * part } }
+    unit
+}
+
+/// A number for an axis or a label: `1.5K`, `20M`, `0.25`.
+pub fn axis_num(v: f64) -> str {
+    let (n, unit): (f64, str) = if v >= 1.0e12 { (v / 1.0e12, "T") } else if v >= 1.0e9 { (v / 1.0e9, "B") } else if v >= 1.0e6 { (v / 1.0e6, "M") } else if v >= 10000.0 { (v / 1000.0, "K") } else { (v, "") }
+    let s: str = short(n, if n >= 100.0 { 0 } else if n >= 10.0 { 1 } else { 2 })
+    if s.contains(".") { while s.ends_with("0") { s = s[0..s.len() - 1].clone() }; if s.ends_with(".") { s = s[0..s.len() - 1].clone() } }
+    "$s$unit"
+}
+
+priv const WIDTH: f64 = 920.0
+priv const STYLE: str = "svg{--surface:#fff;--ink:#191919;--soft:#666;--grid:#e6e6e6;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--s7:#6a4ce2;--s8:#ec4647}@media(prefers-color-scheme:dark){svg{--surface:#191919;--ink:#efefef;--soft:#9c9c9c;--grid:#333;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--s7:#9887ef;--s8:#eb6263}}text{font:12px system-ui,sans-serif;fill:var(--soft)}.h{font-size:20px;font-weight:600;fill:var(--ink)}.t{font-size:14px;font-weight:600;fill:var(--ink)}.v{fill:var(--ink)}.g{stroke:var(--grid);stroke-width:1}.l{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.hit{fill:transparent}.hit:hover{fill:var(--soft);fill-opacity:.12}"
+
+priv fn px(v: f64) -> str { short(v, 1) }
+
+/// One set of axes with its lines. Hovering over a moment names every figure at it.
+priv fn panel(x0: f64, y0: f64, w: f64, h: f64, list: [Series], times: [i64], clocks: [str], breaks: [u64]) -> str {
+    let (left, right, top, bottom): (f64, f64, f64, f64) = (x0 + 44.0, x0 + w - 12.0, y0 + 6.0, y0 + h - 18.0)
+    let most: f64 = 0.0
+    for s in list { for p in s.points { if p is .Some(v) { if v > most { most = v } } } }
+    let high: f64 = round_up(most)
+    let (t0, t1): (i64, i64) = (times[0], times[times.len() - 1])
+    let wide: f64 = if t1 > t0 { (t1 - t0).to_f64() } else { 1.0 }
+    let xs: Vec<f64> = []
+    for t in times { xs.push(if t1 > t0 { left + (right - left) * (t - t0).to_f64() / wide } else { (left + right) / 2.0 }) }
+    let out: str = ""
+    for k in 0..3 {
+        let y: f64 = bottom - (bottom - top) * k.to_f64() / 2.0
+        out.push("<line class=\"g\" x1=\"${px(left)}\" x2=\"${px(right)}\" y1=\"${px(y)}\" y2=\"${px(y)}\"/><text x=\"${px(left - 6.0)}\" y=\"${px(y + 4.0)}\" text-anchor=\"end\">${axis_num(high * k.to_f64() / 2.0)}</text>\n")
+    }
+    out.push("<text x=\"${px(left)}\" y=\"${px(bottom + 15.0)}\">${clocks[0]}</text>")
+    if clocks.len() > 1 { out.push("<text x=\"${px(right)}\" y=\"${px(bottom + 15.0)}\" text-anchor=\"end\">${clocks[clocks.len() - 1]}</text>") }
+    for i in 0..list.len() {
+        let (path, run, last): (str, u64, (f64, f64)) = ("", 0, (0.0, 0.0))
+        let dots: str = ""
+        for k in 0..times.len() {
+            let broken: bool = for b in breaks { if b == k { break true } } else { false }
+            if list[i].points[k] is .Some(v) {
+                if broken && run > 0 { if run == 1 { dots.push("<circle cx=\"${px(last.0)}\" cy=\"${px(last.1)}\" r=\"4\" fill=\"var(--s${i + 1})\"/>") }; run = 0 }
+                let y: f64 = bottom - (bottom - top) * v / high
+                path.push("${if run == 0 { "M" } else { "L" }}${px(xs[k])} ${px(y)}")
+                run += 1
+                last = (xs[k], y)
+                continue
+            }
+            if run == 1 { dots.push("<circle cx=\"${px(last.0)}\" cy=\"${px(last.1)}\" r=\"4\" fill=\"var(--s${i + 1})\"/>") }
+            run = 0
+        }
+        if run == 1 { dots.push("<circle cx=\"${px(last.0)}\" cy=\"${px(last.1)}\" r=\"4\" fill=\"var(--s${i + 1})\"/>") }
+        if path != "" { out.push("<path class=\"l\" stroke=\"var(--s${i + 1})\" d=\"$path\"/>$dots\n") }
+    }
+    for k in 0..times.len() {
+        let from: f64 = if k == 0 { left } else { (xs[k - 1] + xs[k]) / 2.0 }
+        let to: f64 = if k + 1 == times.len() { right } else { (xs[k] + xs[k + 1]) / 2.0 }
+        let tip: str = clocks[k].clone()
+        for s in list { tip.push("\n${xml_text(s.name)}: ${match s.points[k] { .Some(v) => short(v, 2), .None => "not known" }}") }
+        out.push("<rect class=\"hit\" x=\"${px(from)}\" y=\"${px(top)}\" width=\"${px(to - from)}\" height=\"${px(bottom - top)}\"><title>$tip</title></rect>")
+    }
+    out.push("\n")
+    out
+}
+
+priv fn series_of(readings: [Reading], k: u64, name: str) -> Vec<Series> {
+    let out: Vec<Series> = []
+    for i in 0..readings.len() {
+        for d in readings[i].parts[k].rows {
+            if d.n != name { continue }
+            let items: Vec<Item> = figures(readings[i].parts[k].report.key, d)
+            if out.len() == 0 { for it in items { if it.cell is .Word { .. } { continue }; out.push(Series { name: it.head.clone(), points: Vec.filled<Option<f64>>(readings.len(), .None) }) } }
+            let at: u64 = 0
+            for it in items {
+                let v: Option<f64> = match it.cell { .Num { v } | .Percent { v } | .Size { v } | .Whole { v } => v, .Count { v } => match v { .Some(n) => .Some(n.to_f64()), .None => .None }, .Word { .. } => continue }
+                out[at].points[i] = v
+                at += 1
+            }
+        }
+    }
+    out
+}
+
+/// Percentages of one thing share a chart. Everything else gets a small chart of its own, since
+/// figures in different units must not share an axis.
+pub fn svg(h: Host, readings: [Reading], breaks: [u64]) -> str {
+    let times: Vec<i64> = []
+    let clocks: Vec<str> = []
+    for x in readings { times.push(x.time); clocks.push(x.clock.clone()) }
+    let (body, y): (str, f64) = ("", 64.0)
+    for k in 0..(if readings.len() > 0 { readings[0].parts.len() } else { 0 }) {
+        let names: Vec<str> = []
+        for x in readings { for d in x.parts[k].rows { if !names.contains(d.n) { names.push(d.n.clone()) } } }
+        for n in names {
+            let (shares, rest, quiet): (Vec<Series>, Vec<Series>, Vec<str>) = ([], [], [])
+            for s in series_of(readings, k, n) {
+                let (known, above): (bool, bool) = (false, false)
+                for p in s.points { if p is .Some(v) { known = true; if v > 0.0 { above = true } } }
+                if !known { continue }
+                let copy: Series = Series { name: s.name.clone(), points: s.points.clone() }
+                if !above { quiet.push(s.name.clone()) } else if s.name.starts_with("%") { shares.push(copy) } else { rest.push(copy) }
+            }
+            if shares.len() > HUES { for s in shares { rest.push(Series { name: s.name.clone(), points: s.points.clone() }) }; shares = [] }
+            if shares.len() + rest.len() + quiet.len() == 0 { continue }
+            body.push("<text class=\"t\" x=\"16\" y=\"${px(y)}\">${xml_text(report_title(readings[0].parts[k].report.key))}${if n == "" { "" } else { ": ${xml_text(n)}" }}</text>\n")
+            y = y + 10.0
+            if shares.len() > 0 {
+                let x: f64 = 60.0
+                y = y + 14.0
+                if shares.len() == 1 { body.push("<text class=\"v\" x=\"60\" y=\"${px(y)}\">${xml_text(shares[0].name)}</text>\n") } else {
+                    for i in 0..shares.len() {
+                        body.push("<line class=\"l\" stroke=\"var(--s${i + 1})\" x1=\"${px(x)}\" x2=\"${px(x + 14.0)}\" y1=\"${px(y - 4.0)}\" y2=\"${px(y - 4.0)}\"/><text class=\"v\" x=\"${px(x + 20.0)}\" y=\"${px(y)}\">${xml_text(shares[i].name)}</text>\n")
+                        x = x + 104.0
+                    }
+                }
+                body.push(panel(16.0, y + 4.0, WIDTH - 32.0, 180.0, shares, times, clocks, breaks))
+                y = y + 196.0
+            }
+            for i in 0..rest.len() {
+                let column: u64 = i % 3
+                let x: f64 = 16.0 + column.to_f64() * 296.0
+                if column == 0 { y = y + 14.0 }
+                body.push("<text class=\"v\" x=\"${px(x + 44.0)}\" y=\"${px(y)}\">${xml_text(rest[i].name)}</text>\n")
+                body.push(panel(x, y + 4.0, 296.0, 110.0, [Series { name: rest[i].name.clone(), points: rest[i].points.clone() }], times, clocks, breaks))
+                if column == 2 || i + 1 == rest.len() { y = y + 122.0 }
+            }
+            if quiet.len() > 0 { y = y + 12.0; body.push("<text x=\"60\" y=\"${px(y)}\">0 throughout: ${xml_text(joined(quiet, ", "))}</text>\n"); y = y + 8.0 }
+            y = y + 24.0
+        }
+    }
+    let when: str = if readings.len() == 0 { "nothing to show" } else { "${readings[0].date} ${clocks[0]} to ${if readings[readings.len() - 1].date == readings[0].date { "" } else { "${readings[readings.len() - 1].date} " }}${clocks[clocks.len() - 1]}" }
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${px(WIDTH)} ${px(y)}\" width=\"${px(WIDTH)}\" height=\"${px(y)}\" role=\"img\" aria-label=\"System activity of ${xml_text(h.node)}, $when\">\n<style>$STYLE</style>\n<rect width=\"100%\" height=\"100%\" fill=\"var(--surface)\"/>\n<text class=\"h\" x=\"16\" y=\"30\">${xml_text(h.node)}</text><text x=\"${px(WIDTH - 16.0)}\" y=\"30\" text-anchor=\"end\">$when</text>\n$body</svg>\n"
+}

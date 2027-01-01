@@ -1,0 +1,7 @@
+[Unit]
+Description=Save a sample of system activity with bldstat
+
+[Service]
+Type=oneshot
+ExecStart="@PROGRAM@" record
+Nice=10

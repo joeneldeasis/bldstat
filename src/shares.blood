@@ -1,0 +1,178 @@
+/// `bstat net --shares`: traffic to mounted network folders, Windows or Samba (CIFS) and NFS.
+namespace bldstat
+
+/// Show traffic to mounted network folders (CIFS and NFS), like cifsiostat.
+@derive(cli.Command)
+pub struct SharesCli {
+    /// Speeds in kilobytes
+    @cli.Command(exclusive: true) pub unit: Option<SharesUnit>,
+    /// Same as --human --pretty
+    @cli.Command(short: "h") pub readable: bool,
+    /// Sizes like 1.5M
+    pub human: bool,
+    /// Put the folder's name last
+    pub pretty: bool,
+    /// Decimal places: 0, 1 or 2
+    @cli.Command(value_name: "N") pub dec: Option<u64>,
+    /// Print the time of each report
+    @cli.Command(short: "t") pub time: bool,
+    /// Skip the report that covers the time since the start
+    @cli.Command(short: "y") pub skip_first: bool,
+    /// Print JSON
+    pub json: bool,
+    /// Seconds between reports, and how many to make
+    @cli.Command(positional: true, value_name: "INTERVAL|COUNT") pub rest: Vec<str>,
+}
+
+@derive(cli.Command, Copy, std.Eq)
+pub enum SharesUnit {
+    /// Speeds in kilobytes
+    @cli.Command(short: "k", flag: true) Kibi,
+    /// Speeds in megabytes
+    @cli.Command(short: "m", flag: true) Mebi,
+}
+
+/// A mounted folder's counters: bytes read and written, reads, writes, files opened, closed and
+/// deleted.
+pub struct Share { pub name: str, pub v: Vec<Option<u64>> }
+
+/// The number after `key`, as in `Bytes read: 512`.
+priv fn after(line: str, key: str) -> Option<u64> {
+    let found: Option<u64> = try line.find(key)
+    let at: u64 = found?
+    let rest: str = line[at + key.len()..].clone()
+    num_at(words(rest), 0)
+}
+
+/// `/proc/fs/cifs/Stats`. Folders are numbered, as in `1) \\server\share`; the lines under each
+/// differ between protocol versions.
+pub fn parse_cifs(text: str) -> Vec<Share> {
+    let out: Vec<Share> = []
+    for raw in text.lines() {
+        let line: str = raw.trim()
+        let number: Option<u64> = try line.find(") \\\\")
+        if number is .Some(at) {
+            if num(line[0..at]) is .Some(_) {
+                let rest: str = line[at + 2..].clone()
+                out.push(Share { name: words(rest)[0].clone(), v: Vec.filled<Option<u64>>(7, .None) })
+                continue
+            }
+        }
+        if out.len() == 0 { continue }
+        let i: u64 = out.len() - 1
+        let old: bool = line.contains(" Bytes: ")
+        if line.starts_with("Bytes read:") { out[i].v[0] = after(line, "Bytes read:"); out[i].v[1] = after(line, "Bytes written:") }
+        if line.starts_with("Reads:") { out[i].v[2] = after(line, "Reads:"); if old { out[i].v[0] = after(line, " Bytes:") } }
+        if line.starts_with("Writes:") { out[i].v[3] = after(line, "Writes:"); if old { out[i].v[1] = after(line, " Bytes:") } }
+        if line.starts_with("Opens:") { out[i].v[4] = after(line, "Opens:"); out[i].v[5] = after(line, "Closes:"); out[i].v[6] = after(line, "Deletes:") }
+        if line.starts_with("Creates:") { out[i].v[4] = after(line, "Creates:") }
+        if line.starts_with("Closes:") { out[i].v[5] = after(line, "Closes:") }
+    }
+    out
+}
+
+/// The NFS mounts in `/proc/self/mountstats`.
+pub fn parse_mountstats(text: str) -> Vec<Share> {
+    let out: Vec<Share> = []
+    let ours: bool = false
+    for raw in text.lines() {
+        let line: str = raw.trim()
+        if line.starts_with("device ") {
+            let w: Vec<str> = words(line)
+            // device SOURCE mounted on TARGET with fstype nfs4 statvers=1.1
+            ours = w.len() > 7 && w[2] == "mounted" && (line.contains(" with fstype nfs ") || line.contains(" with fstype nfs4 "))
+            if ours { out.push(Share { name: unescape_octal(w[1]), v: Vec.filled<Option<u64>>(7, .None) }) }
+            continue
+        }
+        if !ours { continue }
+        let i: u64 = out.len() - 1
+        let w: Vec<str> = words(line)
+        if w.len() < 2 { continue }
+        match w[0] {
+            "bytes:" => { out[i].v[0] = num_at(w, 5); out[i].v[1] = num_at(w, 6) },
+            "READ:" => out[i].v[2] = num_at(w, 1),
+            "WRITE:" => out[i].v[3] = num_at(w, 1),
+            "OPEN:" | "OPEN_NOATTR:" => out[i].v[4] = sum_known([out[i].v[4], num_at(w, 1)]),
+            "CLOSE:" => out[i].v[5] = num_at(w, 1),
+            "REMOVE:" => out[i].v[6] = num_at(w, 1),
+            _ => (),
+        }
+    }
+    out
+}
+
+pub struct SharesReading { pub taken_ns: u64, pub shares: Vec<Share> }
+
+priv fn read_shares() -> SharesReading needs { std.sys.Fs, std.sys.Clock } {
+    let taken_ns: u64 = std.sys.Clock.now()
+    let shares: Vec<Share> = parse_cifs(read_file("/proc/fs/cifs/Stats") ?? "")
+    for s in parse_mountstats(read_file("/proc/self/mountstats") ?? "") { shares.push(s.clone()) }
+    SharesReading { taken_ns, shares }
+}
+
+priv fn speed_cell(v: Option<f64>, by: f64, human: bool) -> Cell { if human { .Size { v: scaled(v, 1.0 / 1024.0) } } else { .Num { v: scaled(v, 1.0 / by) } } }
+
+pub fn share_items(was: Option<Share>, s: Share, secs: f64, unit: Option<SharesUnit>, human: bool) -> Vec<Item> {
+    let v: Vec<Option<u64>> = []
+    for i in 0..7 { v.push(match was { .Some(w) => grown(w.v[i], s.v[i]), .None => s.v[i] }) }
+    let (letter, by): (str, f64) = match unit { .Some(.Mebi) => ("M", 1048576.0), .Some(.Kibi) => ("k", 1024.0), .None => ("", 1.0) }
+    [
+        item("r${letter}B/s", 13, speed_cell(per(v[0], secs), by, human)), item("w${letter}B/s", 13, speed_cell(per(v[1], secs), by, human)), item("rops/s", 10, .Num { v: per(v[2], secs) }), item("wops/s", 10, .Num { v: per(v[3], secs) }),
+        item("fo/s", 13, .Num { v: per(v[4], secs) }), item("fc/s", 13, .Num { v: per(v[5], secs) }), item("fd/s", 13, .Num { v: per(v[6], secs) }),
+    ]
+}
+
+pub fn run_shares(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Probe } {
+    let me: str = "$name net --shares"
+    let c: SharesCli = try { cli.parse_versioned<SharesCli>(me, "", args.to_vec())? } catch { u => return explain(u) }
+    let .Some(t) = timing_of(c.rest) else { return wrong_usage(me, TIMING_HELP) }
+    if (c.dec ?? 2) > 2 { return wrong_usage(me, "--dec takes 0, 1 or 2") }
+    if std.os.target() is .MacOs { std.sys.Stdio.eprintln("$me: macOS does not count traffic to network folders"); return 1 }
+    let style: Style = Style { dec: c.dec ?? 2, human: c.human || c.readable, bytes: true }
+    let pretty: bool = c.pretty || c.readable
+    let h: Host = host_now()
+    let last: SharesReading = read_shares()
+    // A folder can be mounted later, so waiting for one is allowed; asking once about none is not.
+    if last.shares.len() == 0 && t.interval == 0 { std.sys.Stdio.eprintln("$me: no network folders are mounted"); return 1 }
+    let cpus: u64 = parse_cpu_times(cpu_text()).len()
+    if send(if c.json { json_open(h, cpus) } else { "${banner(h, cpus)}\n" }) is .Some(code) { return code }
+    let from_start: bool = !(c.skip_first && t.interval > 0)
+    let pace: Pace = Pace.begin(t, match t.count { .Some(n) => .Some(if from_start { n - 1 } else { n }), .None => .None })
+    let before: Option<SharesReading> = .None
+    let first: bool = true
+    if !from_start {
+        if !pace.wait() { return emit(if c.json { JSON_CLOSE } else { "" }) }
+        before = .Some(last)
+        last = read_shares()
+    }
+    loop {
+        let secs: f64 = match before { .Some(b) => seconds(std.u64.saturating_sub(last.taken_ns, b.taken_ns)), .None => seconds(h.uptime_ns) }
+        let now: Host = host_now()
+        let text: str = if c.time && !c.json { "${now.date} ${now.clock}\n" } else { "" }
+        let rows: Vec<str> = []
+        if !c.json {
+            let titles: str = heads(share_items(.None, Share { name: "", v: Vec.filled<Option<u64>>(7, .None) }, 0.0, c.unit, false))
+            text.push(if pretty { "$titles Filesystem\n" } else { "${pad("Filesystem", 22, false)}$titles\n" })
+        }
+        for s in last.shares {
+            let was: Option<Share> = match before { .Some(b) => for x in b.shares { if x.name == s.name { break .Some(Share { name: x.name.clone(), v: x.v.clone() }) } } else { .None }, .None => .None }
+            // One mounted since the last report has nothing to be compared with yet.
+            if before is .Some(_) && was is .None { continue }
+            let items: Vec<Item> = share_items(was, s, secs, c.unit, style.human)
+            let label: str = terminal.sanitize_visible(s.name)
+            if c.json { rows.push("{\"filesystem\": ${json_str(s.name)}, ${joined(json_items(items, style.dec), ", ")}}"); continue }
+            text.push(if pretty { "${cells(items, style)} $label\n" } else if label.str_width() > 22 { "$label\n${pad("", 22, false)}${cells(items, style)}\n" } else { "${pad(label, 22, false)}${cells(items, style)}\n" })
+        }
+        if c.json {
+            let parts: Vec<str> = []
+            if c.time { parts.push("\"timestamp\": ${json_str("${now.date} ${now.clock}")}") }
+            parts.push(json_rows("shares", rows))
+            text = json_reading(parts, first)
+        } else { text.push("\n") }
+        if send(text) is .Some(code) { return code }
+        first = false
+        if !pace.wait() { return emit(if c.json { JSON_CLOSE } else { "" }) }
+        before = .Some(last)
+        last = read_shares()
+    }
+}

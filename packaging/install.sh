@@ -42,6 +42,24 @@ for f in LICENSE THIRD-PARTY-NOTICES.md third-party/blood/LICENSE third-party/bl
 done
 put "$here/uninstall.sh" "$prefix/share/doc/bldstat/uninstall.sh" 755
 
+# The timer that records history is put in place but never switched on.
+timer() {
+    # The program's path, with the characters that sed would read as its own made plain.
+    path=$(printf '%s' "$program" | sed 's/[\\&|]/\\&/g')
+    mkdir -p "$(dirname -- "$2")"
+    sed "s|@PROGRAM@|$path|" "$here/timers/$1" > "$2.new"
+    chmod 644 "$2.new"
+    mv -f "$2.new" "$2"
+}
+if [ "$(uname -s)" = Darwin ]; then
+    plist=$prefix/share/bldstat/com.bldstat.record.plist
+    timer com.bldstat.record.plist "$plist"
+else
+    if [ "$(id -u)" = 0 ]; then units=$prefix/lib/systemd/system; else units=$prefix/share/systemd/user; fi
+    timer bldstat-record.service "$units/bldstat-record.service"
+    timer bldstat-record.timer "$units/bldstat-record.timer"
+fi
+
 link=$bin/bstat
 short=yes
 if [ -L "$link" ] && [ "$(readlink "$link")" = bldstat ]; then
@@ -64,4 +82,14 @@ fi
 
 echo "Installed $("$program" --version) in $prefix"
 case :$PATH: in *":$bin:"*) ;; *) echo "Add $bin to your PATH to run it by name." ;; esac
-echo "To remove it: $prefix/share/doc/bldstat/uninstall.sh"
+echo "History and daily traffic totals need a sample every five minutes. To switch that on:"
+if [ "$(uname -s)" = Darwin ]; then
+    if [ "$(id -u)" = 0 ]; then agents=/Library/LaunchDaemons domain=system; else agents=$HOME/Library/LaunchAgents domain=gui/$(id -u); fi
+    echo "  mkdir -p '$agents' && cp '$plist' '$agents/'"
+    echo "  launchctl bootstrap $domain '$agents/com.bldstat.record.plist'"
+elif [ "$(id -u)" = 0 ]; then
+    echo "  systemctl daemon-reload && systemctl enable --now '$units/bldstat-record.timer'"
+else
+    echo "  systemctl --user daemon-reload && systemctl --user enable --now bldstat-record.timer"
+fi
+echo "To remove bldstat: $prefix/share/doc/bldstat/uninstall.sh"

@@ -1,4 +1,4 @@
-.TH BLDSTAT 1 "2027-01-01" "bldstat 0.2.0" "User Commands"
+.TH BLDSTAT 1 "2027-01-01" "bldstat 0.3.0" "User Commands"
 .SH NAME
 bldstat, bstat \- show disks, memory, network and processes
 .SH SYNOPSIS
@@ -26,6 +26,13 @@ bldstat, bstat \- show disks, memory, network and processes
 .RI [ interval " [" count ]]
 .br
 .B bstat net
+.RI [ options ]
+.br
+.B bstat
+.IR reports " [" options ]
+.RI [ interval " [" count ]]
+.br
+.B bstat record
 .RI [ options ]
 .SH DESCRIPTION
 With no command,
@@ -321,29 +328,225 @@ Output format: JSON.
 .B \-\-json
 Print JSON, same as \-o JSON.
 .SH NET
-Show the speed of each network interface, measured over one second, and its totals since the machine started.
+Show the speed of each network interface, measured over one second, and its totals.
 .B vnstat
 is another name for this command.
+Totals by the hour, day, month and year come from
+.BR "bstat record" .
 .TP
-.BR \-l ", " \-\-live
-Keep showing the speed of one interface.
+.B \-l, \-\-live
+Keep showing the speed of one interface until Ctrl\-C.
 .TP
-.BR \-i ", " \-\-iface " \fIname\fR"
+.B \-i, \-\-iface NAME
 Which interface to show.
+.TP
+.B \-s, \-\-short
+Every interface on one line each, with the total of the physical ones.
+.TP
+.B \-5, \-\-fives
+Traffic in five\-minute steps, for two days.
+.TP
+.B \-h, \-\-hours
+Traffic by the hour, for four days.
+.TP
+.B \-\-hours\-graph
+A graph of the last 24 hours; \-hg for short.
+.TP
+.B \-d, \-\-days
+Traffic by the day, for 62 days.
+.TP
+.B \-m, \-\-months
+Traffic by the month, for 25 months.
+.TP
+.B \-y, \-\-years
+Traffic by the year.
+.TP
+.B \-t, \-\-top
+The 20 busiest days.
+.TP
+.B \-b, \-\-begin TIME
+Leave out what came before this: a date, or a date and time such as "2027\-01\-02 09:00".
+.TP
+.B \-e, \-\-end TIME
+Leave out what came after this.
+.TP
+.B \-\-limit N
+Show at most N rows, the latest ones.
+.TP
+.B \-\-measure N
+Measure the average speed over N seconds; \-tr for short.
+.TP
+.B \-q, \-\-query
+Totals only, without measuring the speed.
 .TP
 .B \-\-bits
 Show speeds in bits instead of bytes.
 .TP
-.BI \-\-count " N"
-With
-.BR \-\-live ,
-stop after N lines.
+.B \-\-count N
+With \-\-live, stop after N lines.
+.TP
+.B \-\-shares
+Show traffic to mounted network folders; '\-\-shares \-\-help' lists its own options.
 .TP
 .B \-\-iflist
 List the interfaces.
 .TP
 .B \-\-json
 Print JSON.
+.TP
+.B \-\-xml
+Print XML.
+.SH NET \-\-SHARES
+Show traffic to mounted network folders, CIFS and NFS.
+.B cifsiostat
+is another name for this command.
+.TP
+.B \-k, \-\-kibi
+Speeds in kilobytes.
+.TP
+.B \-m, \-\-mebi
+Speeds in megabytes.
+.TP
+.B \-h, \-\-readable
+Same as \-\-human \-\-pretty.
+.TP
+.B \-\-human
+Sizes like 1.5M.
+.TP
+.B \-\-pretty
+Put the folder's name last.
+.TP
+.B \-\-dec N
+Decimal places: 0, 1 or 2.
+.TP
+.B \-t, \-\-time
+Print the time of each report.
+.TP
+.B \-y, \-\-skip\-first
+Skip the report that covers the time since the start.
+.TP
+.B \-\-json
+Print JSON.
+.SH REPORTS
+With any of these options,
+.B bstat
+reports system activity as
+.BR sar (1)
+does, live or from saved history.
+.TP
+.B \-A, \-\-all
+Every report.
+.TP
+.B \-u, \-\-cpu[=ALL]
+Processor use; =ALL shows every kind of time.
+.TP
+.B \-P, \-\-processors LIST
+Processors to show, such as 0,2\-4 or ALL.
+.TP
+.B \-r, \-\-memory[=ALL]
+Memory; =ALL adds kernel memory.
+.TP
+.B \-S, \-\-swap
+Swap space.
+.TP
+.B \-W, \-\-swapping
+Pages swapped in and out.
+.TP
+.B \-B, \-\-paging
+Paging and page faults.
+.TP
+.B \-H, \-\-hugepages
+Huge pages.
+.TP
+.B \-b, \-\-io
+Reads and writes of all disks together.
+.TP
+.B \-d, \-\-disk
+Each disk.
+.TP
+.B \-F, \-\-filesystems[=MOUNT]
+Filesystems; =MOUNT names them by where they are mounted.
+.TP
+.B \-n, \-\-network KINDS
+Network: DEV, EDEV, SOCK, IP, TCP, UDP and others, or ALL.
+.TP
+.B \-q, \-\-load[=KINDS]
+Waiting tasks and load: LOAD, CPU, IO, MEM, PSI (the last three together) or ALL.
+.TP
+.B \-w, \-\-tasks
+New processes and switches between them.
+.TP
+.B \-v, \-\-files
+Open files and other kernel tables.
+.TP
+.B \-I, \-\-interrupts[=KIND]
+Interrupts: SUM or ALL.
+.TP
+.B \-m, \-\-power KINDS
+Power: CPU, FREQ, FAN, TEMP, IN, BAT, USB or ALL.
+.TP
+.B \-y, \-\-tty
+Serial ports.
+.TP
+.B \-\-dev LIST
+Only these disks.
+.TP
+.B \-\-fs LIST
+Only these filesystems.
+.TP
+.B \-\-iface LIST
+Only these network interfaces.
+.TP
+.B \-\-int LIST
+Only these interrupts.
+.TP
+.B \-z, \-\-active
+Leave out devices that did nothing.
+.TP
+.B \-h, \-\-readable
+Same as \-\-human \-\-pretty.
+.TP
+.B \-\-human
+Sizes like 1.5M.
+.TP
+.B \-p, \-\-pretty
+Put device names last.
+.TP
+.B \-\-dec N
+Decimal places: 0, 1 or 2.
+.TP
+.B \-f, \-\-file[=FILE]
+Show saved history: today's, or this file or folder.
+.TP
+.B \-s, \-\-start[=HH:MM]
+Show saved history from this time of day on (08:00 when left out).
+.TP
+.B \-e, \-\-end[=HH:MM]
+Show saved history up to this time of day (18:00 when left out).
+.TP
+.B \-\-days\-ago N
+Show the saved history of N days ago; \-1, \-2 and so on for short.
+.TP
+.B \-i, \-\-every SECONDS
+With saved history, leave at least this many seconds between samples.
+.TP
+.B \-o, \-\-output[=FILE]
+Also save every sample to this file, or to today's history.
+.TP
+.B \-\-export FORMAT
+Print csv, json, xml or svg (a chart).
+.TP
+.B \-\-json
+Print JSON, same as \-\-export json.
+.SH RECORD
+Save one sample to the history and count network traffic.
+A timer that runs this every five minutes is installed but not switched on.
+.TP
+.B \-\-keep DAYS
+Days of history to keep, instead of the setting history_days.
+.TP
+.B \-\-config FILE
+Use this settings file.
 .SH EXIT STATUS
 .TP
 .B 0
@@ -362,7 +565,10 @@ limit.
 .SH FILES
 .TP
 .I ~/.config/bldstat/config.toml
-Settings for the live screen: refresh_seconds, color, interface and network_unit.
+Settings: refresh_seconds, color, interface, network_unit and history_days.
+.TP
+.IR ~/.local/state/bldstat ", " /var/log/bldstat
+Saved history and traffic totals, for one account and for the system.
 .SH ENVIRONMENT
 .TP
 .B NO_COLOR
@@ -370,6 +576,9 @@ When set, the live screen uses no color.
 .TP
 .B XDG_CONFIG_HOME
 Where to look for the settings file instead of ~/.config.
+.TP
+.B XDG_STATE_HOME
+Where to keep history instead of ~/.local/state.
 .SH EXAMPLES
 .TP
 .B bstat disk \-h /home
@@ -383,6 +592,12 @@ Five one-second reports of disk activity.
 .TP
 .B bstat net \-l \-i eth0
 Watch one interface.
+.TP
+.B bstat \-u \-s 09:00 \-e 10:00
+Processor use during an hour of today, from saved history.
+.TP
+.B bstat net \-d 7
+Traffic of the last seven days.
 .SH SEE ALSO
 .BR df (1),
 .BR free (1),
@@ -390,4 +605,5 @@ Watch one interface.
 .BR iostat (1),
 .BR mpstat (1),
 .BR pidstat (1),
+.BR sar (1),
 .BR vnstat (1)

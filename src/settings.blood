@@ -8,6 +8,8 @@ pub struct Settings {
     pub interface: Option<str> = .None,
     /// Show network speeds in bits rather than bytes.
     pub bits: bool = false,
+    /// Days of history that `bstat record` keeps.
+    pub history_days: u64 = 28,
 }
 
 pub const SHORTEST_MS: u64 = 100
@@ -41,6 +43,10 @@ pub fn parse_settings(text: str) -> (Settings, Vec<str>) {
             "network_unit" => match e.value {
                 .Str { v } => if v == "bytes" { out.bits = false } else if v == "bits" { out.bits = true } else { notes.push("network_unit must be \"bytes\" or \"bits\"") },
                 _ => notes.push("network_unit must be \"bytes\" or \"bits\""),
+            },
+            "history_days" => match e.value {
+                .Int { v } => if v >= 1 && v <= 3650 { out.history_days = v.to_u64() } else { notes.push("history_days must be a whole number from 1 to 3650") },
+                _ => notes.push("history_days must be a whole number from 1 to 3650"),
             },
             other => notes.push("unknown setting '${terminal.sanitize_visible(other)}'"),
         }

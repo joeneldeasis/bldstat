@@ -6,7 +6,24 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/utsname.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <time.h>
+
+static void boot_id(char *out, size_t cap) {
+    out[0] = 0;
+#ifdef __APPLE__
+    size_t len = cap;
+    if (sysctlbyname("kern.bootsessionuuid", out, &len, NULL, 0)) out[0] = 0;
+#else
+    FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+    if (!f) return;
+    if (!fgets(out, (int)cap, f)) out[0] = 0;
+    fclose(f);
+#endif
+    out[strcspn(out, "\n")] = 0;
+}
 
 int64_t bld_host(int64_t unix_time, uint8_t *buf, uint64_t cap) {
     struct utsname u;
@@ -23,8 +40,10 @@ int64_t bld_host(int64_t unix_time, uint8_t *buf, uint64_t cap) {
 #endif
     struct timespec up;
     if (clock_gettime(since_start, &up)) return -1;
-    int n = snprintf((char *)buf, cap, "%s\n%s\n%s\n%s\n%s\n%s\n%llu\n", u.sysname, u.nodename, u.release, u.machine, date, clock,
-                     (unsigned long long)up.tv_sec * 1000000000u + (unsigned long long)up.tv_nsec);
+    char boot[64];
+    boot_id(boot, sizeof boot);
+    int n = snprintf((char *)buf, cap, "%s\n%s\n%s\n%s\n%s\n%s\n%llu\n%s\n", u.sysname, u.nodename, u.release, u.machine, date, clock,
+                     (unsigned long long)up.tv_sec * 1000000000u + (unsigned long long)up.tv_nsec, boot);
     return n < 0 || (uint64_t)n >= cap ? -1 : n;
 }
 

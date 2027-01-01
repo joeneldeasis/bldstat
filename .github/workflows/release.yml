@@ -93,7 +93,9 @@ jobs:
           (cd release && sha256sum -- *.tar.gz > SHA256SUMS && cat SHA256SUMS)
           awk -v want="## [${GITHUB_REF_NAME#v}]" 'index($0, "## [") == 1 { on = index($0, want) == 1; next } /^\[.*\]: / { on = 0 } on' CHANGELOG.md > notes.md
           test -s notes.md
-      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+      # GitHub offers this for public repositories only.
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: release/*.tar.gz
       - name: Publish

@@ -1,0 +1,322 @@
+/// The activity reports: which columns each has, and how its figures come from two samples.
+namespace bldstat
+
+/// One report, such as processor use or one protocol's counters.
+pub struct Report {
+    /// Its name in exports.
+    pub key: str,
+    /// The sample set it reads.
+    pub set: str,
+    /// The heading over the names of its rows. Empty when it has one row without a name.
+    pub label: str = "",
+    pub width: u64 = 10,
+    /// The name goes after the figures, because it can be long.
+    pub tail: bool = false,
+}
+
+/// Every report but the protocol ones, in the order `-A` prints them.
+priv fn plain_acts() -> Vec<Report> {
+    [
+        Report { key: "cpu", set: "cpu", label: "CPU", width: 8 }, Report { key: "cpu-all", set: "cpu", label: "CPU", width: 8 },
+        Report { key: "tasks", set: "tasks" }, Report { key: "interrupts", set: "irq", label: "INTR" }, Report { key: "swapping", set: "vm" }, Report { key: "paging", set: "vm" },
+        Report { key: "io", set: "disk" }, Report { key: "memory", set: "mem" }, Report { key: "memory-all", set: "mem" }, Report { key: "swap", set: "mem" }, Report { key: "hugepages", set: "huge" },
+        Report { key: "filesystems", set: "fs", label: "FILESYSTEM", tail: true }, Report { key: "mounts", set: "fs", label: "MOUNTPOINT", tail: true },
+        Report { key: "files", set: "files" }, Report { key: "load", set: "load" }, Report { key: "pressure-cpu", set: "psi" }, Report { key: "pressure-io", set: "psi" }, Report { key: "pressure-memory", set: "psi" },
+        Report { key: "disk", set: "disk", label: "DEV" }, Report { key: "net-dev", set: "net", label: "IFACE" }, Report { key: "net-edev", set: "net", label: "IFACE" },
+        Report { key: "net-nfs", set: "nfs" }, Report { key: "net-nfsd", set: "nfsd" }, Report { key: "net-sock", set: "sock" }, Report { key: "net-sock6", set: "sock6" },
+        Report { key: "net-soft", set: "soft", label: "CPU", width: 8 }, Report { key: "tty", set: "tty", label: "TTY", width: 8 },
+        Report { key: "power-cpu", set: "mhz", label: "CPU", width: 8 }, Report { key: "power-freq", set: "freq", label: "CPU", width: 8 },
+        Report { key: "power-fan", set: "sensors", label: "FAN", width: 8 }, Report { key: "power-temp", set: "sensors", label: "TEMP", width: 8 }, Report { key: "power-in", set: "sensors", label: "IN", width: 8 },
+        Report { key: "power-bat", set: "sensors", label: "BAT", width: 8 }, Report { key: "power-usb", set: "usb", label: "BUS", width: 8 },
+    ]
+}
+
+pub fn all_acts() -> Vec<Report> {
+    let out: Vec<Report> = plain_acts()
+    for p in PROTOCOLS { out.push(Report { key: "net-${p.1}", set: p.1.clone() }) }
+    out
+}
+
+/// What happened to one thing between two samples: growth for counters, and the level itself for
+/// the rest. Over several samples the growths are added up and the levels averaged, so an average
+/// goes through the same formulas as a single reading.
+pub struct Delta { pub n: str, pub tags: Vec<str>, pub v: Vec<Option<f64>>, pub secs: f64 }
+
+priv fn at(d: Delta, i: u64) -> Option<f64> { if i < d.v.len() { d.v[i] } else { .None } }
+
+pub fn f_sum(parts: [Option<f64>]) -> Option<f64> {
+    let out: Option<f64> = .None
+    for p in parts { if p is .Some(x) { out = .Some((out ?? 0.0) + x) } }
+    out
+}
+
+/// `100 * part / whole`, and 0 when there was no `whole`.
+priv fn share(part: Option<f64>, whole: Option<f64>) -> Option<f64> { let (p, w): (f64, f64) = (part?, whole?); .Some(if w > 0.0 { p * 100.0 / w } else { 0.0 }) }
+priv fn over(part: Option<f64>, whole: Option<f64>) -> Option<f64> { let (p, w): (f64, f64) = (part?, whole?); .Some(if w > 0.0 { p / w } else { 0.0 }) }
+priv fn minus(a: Option<f64>, b: Option<f64>) -> Option<f64> { let d: f64 = a? - b?; .Some(if d > 0.0 { d } else { 0.0 }) }
+
+/// What each thing in `set` did between `a` and `b`. A counter that was reset, or a thing that was
+/// not there before, has nothing known about it for this interval.
+pub fn deltas(set: str, a: Sample, b: Sample) -> Vec<Delta> {
+    let secs: f64 = seconds(std.u64.saturating_sub(b.up_ns, a.up_ns))
+    let counters: u64 = counters_in(set)
+    let old: Vec<Counters> = a.lines_of(set)
+    let out: Vec<Delta> = []
+    for l in b.lines_of(set) {
+        let was: Option<u64> = for k in 0..old.len() { if old[k].n == l.n && (set != "sensors" || old[k].tags[0] == l.tags[0]) { break .Some(k) } } else { .None }
+        let v: Vec<Option<f64>> = []
+        for i in 0..l.v.len() {
+            if i >= counters { v.push(match l.v[i] { .Some(x) => .Some(x.to_f64()), .None => .None }); continue }
+            let before: Option<u64> = match was { .Some(k) => if i < old[k].v.len() { old[k].v[i] } else { .None }, .None => .None }
+            // The kernel lets processor time slip back a little; that is not a reset.
+            let g: Option<u64> = if set == "cpu" && before is .Some(_) && l.v[i] is .Some(n) { .Some(std.u64.saturating_sub(n, before ?? 0)) } else { grown(before, l.v[i]) }
+            v.push(match g { .Some(x) => .Some(x.to_f64()), .None => .None })
+        }
+        if set == "sensors" && l.tags[0] == "bat" {
+            // Charge gained or lost in a minute, which may be below zero.
+            v.push(match was { .Some(k) => match (old[k].v[0], l.v[0]) { (.Some(x), .Some(y)) => if secs > 0.0 { .Some((y.to_f64() - x.to_f64()) * 60.0 / secs) } else { .None }, _ => .None }, .None => .None })
+        }
+        out.push(Delta { n: l.n.clone(), tags: l.tags.clone(), v, secs })
+    }
+    out
+}
+
+priv fn together(rows: [Delta], name: str, secs: f64) -> Delta {
+    let v: Vec<Option<f64>> = []
+    for d in rows { for i in 0..d.v.len() { if i < v.len() { v[i] = f_sum([v[i], d.v[i]]) } else { v.push(d.v[i]) } } }
+    Delta { n: name.clone(), tags: [], v, secs }
+}
+
+/// Which rows to show.
+pub struct Rows {
+    /// Processors by number, and whether to add the row for all together.
+    pub cpus: Vec<u64> = [], pub every_cpu: bool = false, pub together: bool = true,
+    /// Names of disks, filesystems, interfaces and interrupts. Empty means all of them.
+    pub devs: Vec<str> = [], pub fss: Vec<str> = [], pub ifaces: Vec<str> = [], pub ints: Vec<str> = [],
+    /// Only the sum of all interrupts.
+    pub irq_sum: bool = true,
+    /// Leave out what did nothing.
+    pub active: bool = false,
+}
+
+priv fn allowed(list: Vec<str>, name: str) -> bool { list.len() == 0 || list.contains(name) }
+
+/// The rows of `act` between two samples.
+pub fn act_rows(act: Report, a: Sample, b: Sample, p: Rows) -> Vec<Delta> {
+    let all: Vec<Delta> = deltas(act.set, a, b)
+    let secs: f64 = seconds(std.u64.saturating_sub(b.up_ns, a.up_ns))
+    let out: Vec<Delta> = []
+    if all.len() == 0 { return out }
+    if act.label == "CPU" {
+        if p.together {
+            let sum: Delta = together(all, "all", secs)
+            // Speeds and queue lengths are levels: the one for all processors is their average.
+            if act.key == "power-cpu" { sum.v[0] = over(sum.v[0], .Some(all.len().to_f64())) }
+            out.push(sum)
+        }
+        for d in all { if p.every_cpu || p.cpus.contains(num(d.n) ?? std.u64.MAX) { out.push(d.clone()) } }
+        return out
+    }
+    if act.key == "io" {
+        let real: Vec<Delta> = []
+        for d in all { if at(d, 9) == .Some(1.0) { real.push(d.clone()) } }
+        if real.len() > 0 { out.push(together(real, "", secs)) }
+        return out
+    }
+    for d in all {
+        let keep: bool = match act.set {
+            "disk" => allowed(p.devs, d.n),
+            "net" => allowed(p.ifaces, d.n),
+            "fs" => allowed(p.fss, d.n) || p.fss.contains(d.tags[0]),
+            "irq" => if p.ints.len() > 0 { p.ints.contains(d.n) } else { p.irq_sum == (d.n == "sum") },
+            "psi" => d.n == act.key["pressure-".len()..],
+            "sensors" => d.tags[0] == act.key["power-".len()..],
+            _ => true,
+        }
+        if !keep { continue }
+        if p.active && (act.set == "disk" || act.set == "net" || act.set == "irq" || act.set == "tty") {
+            let moved: bool = for i in 0..std.num.min<u64>(counters_in(act.set), d.v.len()) { if (d.v[i] ?? 0.0) > 0.0 { break true } } else { false }
+            if !moved { continue }
+        }
+        let row: Delta = d.clone()
+        if act.key == "mounts" { row.n = d.tags[0].clone() }
+        if act.set == "psi" { row.n = "" }
+        out.push(row)
+    }
+    out
+}
+
+// ── averages ──
+
+pub struct Running { pub sum: Delta, pub counts: Vec<u64>, pub last: Delta }
+
+pub fn add_rows(mut acc: Vec<Running>, rows: [Delta]) {
+    for d in rows {
+        let found: Option<u64> = for i in 0..acc.len() { if acc[i].sum.n == d.n { break .Some(i) } } else { .None }
+        let .Some(i) = found else {
+            let counts: Vec<u64> = []
+            for x in d.v { counts.push(if x is .Some(_) { 1 } else { 0 }) }
+            acc.push(Running { sum: d.clone(), counts, last: d.clone() })
+            continue
+        }
+        for k in 0..d.v.len() {
+            if k >= acc[i].sum.v.len() { acc[i].sum.v.push(.None); acc[i].counts.push(0) }
+            if d.v[k] is .Some(x) { acc[i].sum.v[k] = .Some((acc[i].sum.v[k] ?? 0.0) + x); acc[i].counts[k] += 1 }
+        }
+        acc[i].sum.secs = acc[i].sum.secs + d.secs
+        acc[i].last = d.clone()
+    }
+}
+
+/// The averages. Filesystems show their last state instead, which says more.
+pub fn averages(acc: [Running], set: str) -> Vec<Delta> {
+    let out: Vec<Delta> = []
+    for r in acc {
+        if set == "fs" { out.push(r.last.clone()); continue }
+        let d: Delta = r.sum.clone()
+        for i in counters_in(set)..d.v.len() { if r.counts[i] > 0 { d.v[i] = .Some((d.v[i] ?? 0.0) / r.counts[i].to_f64()) } }
+        out.push(d)
+    }
+    out
+}
+
+// ── figures ──
+
+priv fn each_sec(d: Delta, head: str, i: u64) -> Item { item(head, 10, .Num { v: if d.secs > 0.0 { scaled(at(d, i), 1.0 / d.secs) } else { .None } }) }
+priv fn rate_by(d: Delta, head: str, i: u64, by: f64) -> Item { item(head, 10, .Num { v: if d.secs > 0.0 { scaled(at(d, i), by / d.secs) } else { .None } }) }
+/// A speed in kibibytes, which `--human` gives a unit of its own.
+priv fn speed_of(d: Delta, head: str, i: u64) -> Item { item(head, 10, .Size { v: if d.secs > 0.0 { scaled(at(d, i), 1.0 / 1024.0 / d.secs) } else { .None } }) }
+priv fn rounded(v: Option<f64>) -> Option<f64> { .Some((v? + 0.5).to_u64().to_f64()) }
+priv fn level(d: Delta, head: str, i: u64) -> Item { item(head, 10, .Count { v: match at(d, i) { .Some(x) => .Some((x + 0.5).to_u64()), .None => .None } }) }
+priv fn kb_level(head: str, v: Option<f64>) -> Item { item(head, 10, .Whole { v: rounded(scaled(v, 1.0 / 1024.0)) }) }
+priv fn pct(head: str, v: Option<f64>) -> Item { item(head, 10, .Percent { v }) }
+
+/// A sensor's reading, kept as an offset and in thousandths.
+priv fn sensed(d: Delta, i: u64) -> Option<f64> { .Some((at(d, i)? - ZERO.to_f64()) / 1000.0) }
+
+priv fn within(v: Option<f64>, low: Option<f64>, high: Option<f64>) -> Option<f64> {
+    let (x, h): (f64, f64) = (v?, high?)
+    let l: f64 = low ?? 0.0
+    if h <= l { .None } else { .Some((x - l) * 100.0 / (h - l)) }
+}
+
+/// The figures of one row, in the columns `sar` has.
+pub fn figures(key: str, d: Delta) -> Vec<Item> {
+    for p in PROTOCOLS {
+        if key != "net-${p.1}" { continue }
+        let out: Vec<Item> = []
+        let cols: Vec<(str, str)> = protocol_columns(p.2)
+        for i in 0..cols.len() { out.push(each_sec(d, cols[i].0, i)) }
+        return out
+    }
+    match key {
+        "cpu" | "cpu-all" => {
+            let total: Option<f64> = f_sum(d.v)
+            // No time passed on this processor's clock, so it was idle.
+            let part: Vec<Option<f64>> = []
+            for i in 0..10 { part.push(if total == .Some(0.0) && i == 9 { .Some(100.0) } else { share(at(d, i), total) }) }
+            if key == "cpu" {
+                [pct("%user", f_sum([part[0], part[7]])), pct("%nice", f_sum([part[1], part[8]])), pct("%system", f_sum([part[2], part[4], part[5]])), pct("%iowait", part[3]), pct("%steal", part[6]), pct("%idle", part[9])]
+            } else {
+                [pct("%usr", part[0]), pct("%nice", part[1]), pct("%sys", part[2]), pct("%iowait", part[3]), pct("%steal", part[6]), pct("%irq", part[4]), pct("%soft", part[5]), pct("%guest", part[7]), pct("%gnice", part[8]), pct("%idle", part[9])]
+            }
+        },
+        "tasks" => [each_sec(d, "proc/s", 0), each_sec(d, "cswch/s", 1)],
+        "interrupts" => [each_sec(d, "intr/s", 0)],
+        "swapping" => [each_sec(d, "pswpin/s", 8), each_sec(d, "pswpout/s", 9)],
+        "paging" => [
+            each_sec(d, "pgpgin/s", 0), each_sec(d, "pgpgout/s", 1), each_sec(d, "fault/s", 2), each_sec(d, "majflt/s", 3), each_sec(d, "pgfree/s", 4), each_sec(d, "pgscank/s", 5), each_sec(d, "pgscand/s", 6), each_sec(d, "pgsteal/s", 7),
+            pct("%vmeff", share(at(d, 7), f_sum([at(d, 5), at(d, 6)]))),
+        ],
+        "io" => {
+            let all: Delta = Delta { n: "", tags: [], v: [f_sum([at(d, 0), at(d, 2), at(d, 4)])], secs: d.secs }
+            [each_sec(all, "tps", 0), each_sec(d, "rtps", 0), each_sec(d, "wtps", 2), each_sec(d, "dtps", 4), rate_by(d, "bread/s", 1, 1.0 / 512.0), rate_by(d, "bwrtn/s", 3, 1.0 / 512.0), rate_by(d, "bdscd/s", 5, 1.0 / 512.0)]
+        },
+        "memory" | "memory-all" => {
+            let used: Option<f64> = minus(at(d, 0), f_sum([at(d, 1), at(d, 3), at(d, 4), at(d, 10)]))
+            let out: Vec<Item> = [
+                kb_level("kbmemfree", at(d, 1)), kb_level("kbavail", at(d, 2)), kb_level("kbmemused", used), pct("%memused", share(used, at(d, 0))), kb_level("kbbuffers", at(d, 3)), kb_level("kbcached", at(d, 4)),
+                kb_level("kbcommit", at(d, 5)), pct("%commit", share(at(d, 5), f_sum([at(d, 0), at(d, 14)]))), kb_level("kbactive", at(d, 6)), kb_level("kbinact", at(d, 7)), kb_level("kbdirty", at(d, 8)),
+            ]
+            if key == "memory-all" { out.push(kb_level("kbanonpg", at(d, 9))); out.push(kb_level("kbslab", at(d, 10))); out.push(kb_level("kbkstack", at(d, 11))); out.push(kb_level("kbpgtbl", at(d, 12))); out.push(kb_level("kbvmused", at(d, 13))) }
+            out
+        },
+        "swap" => {
+            let used: Option<f64> = minus(at(d, 14), at(d, 15))
+            [kb_level("kbswpfree", at(d, 15)), kb_level("kbswpused", used), pct("%swpused", share(used, at(d, 14))), kb_level("kbswpcad", at(d, 16)), pct("%swpcad", share(at(d, 16), used))]
+        },
+        "hugepages" => {
+            let used: Option<f64> = minus(at(d, 0), at(d, 1))
+            [kb_level("kbhugfree", at(d, 1)), kb_level("kbhugused", used), pct("%hugused", share(used, at(d, 0))), kb_level("kbhugrsvd", at(d, 2)), kb_level("kbhugsurp", at(d, 3))]
+        },
+        "filesystems" | "mounts" => {
+            let used: Option<f64> = minus(at(d, 0), at(d, 1))
+            let inodes: Option<f64> = minus(at(d, 3), at(d, 4))
+            let mb: f64 = 1.0 / 1048576.0
+            [
+                item("MBfsfree", 10, .Count { v: match rounded(scaled(at(d, 1), mb)) { .Some(x) => .Some(x.to_u64()), .None => .None } }), item("MBfsused", 10, .Count { v: match rounded(scaled(used, mb)) { .Some(x) => .Some(x.to_u64()), .None => .None } }),
+                pct("%fsused", share(used, at(d, 0))), pct("%ufsused", share(minus(at(d, 0), at(d, 2)), at(d, 0))), level(d, "Ifree", 4),
+                item("Iused", 10, .Count { v: match inodes { .Some(x) => .Some(x.to_u64()), .None => .None } }), pct("%Iused", share(inodes, at(d, 3))),
+            ]
+        },
+        "files" => [level(d, "dentunusd", 0), level(d, "file-nr", 1), level(d, "inode-nr", 2), level(d, "pty-nr", 3)],
+        "load" => [
+            level(d, "runq-sz", 0), level(d, "plist-sz", 1), item("ldavg-1", 10, .Num { v: scaled(at(d, 2), 0.01) }), item("ldavg-5", 10, .Num { v: scaled(at(d, 3), 0.01) }),
+            item("ldavg-15", 10, .Num { v: scaled(at(d, 4), 0.01) }), level(d, "blocked", 5),
+        ],
+        "pressure-cpu" | "pressure-io" | "pressure-memory" => {
+            let what: str = match key { "pressure-cpu" => "cpu", "pressure-io" => "io", _ => "mem" }
+            let out: Vec<Item> = []
+            for side in ["s", "f"] {
+                if what == "cpu" && side == "f" { continue }
+                let base: u64 = if side == "s" { 2 } else { 5 }
+                for t in [("10", 0u64), ("60", 1), ("300", 2)] { out.push(pct("%$side$what-${t.0}", scaled(at(d, base + t.1), 0.01))) }
+                // Microseconds stalled in each second, as a percentage.
+                out.push(pct("%$side$what", if d.secs > 0.0 { scaled(at(d, if side == "s" { 0 } else { 1 }), 1.0e-4 / d.secs) } else { .None }))
+            }
+            out
+        },
+        "disk" => {
+            let ios: Option<f64> = f_sum([at(d, 0), at(d, 2), at(d, 4)])
+            let all: Delta = Delta { n: "", tags: [], v: [ios], secs: d.secs }
+            let busy: Option<f64> = if d.secs > 0.0 { scaled(at(d, 7), 1.0e-7 / d.secs) } else { .None }
+            [
+                each_sec(all, "tps", 0), speed_of(d, "rkB/s", 1), speed_of(d, "wkB/s", 3), speed_of(d, "dkB/s", 5), item("areq-sz", 10, .Size { v: scaled(over(f_sum([at(d, 1), at(d, 3), at(d, 5)]), ios), 1.0 / 1024.0) }),
+                rate_by(d, "aqu-sz", 8, 1.0e-9), item("await", 10, .Num { v: scaled(over(at(d, 6), ios), 1.0e-6) }), pct("%util", match busy { .Some(x) => .Some(if x > 100.0 { 100.0 } else { x }), .None => .None }),
+            ]
+        },
+        "net-dev" => {
+            // A full-duplex link can carry its speed both ways at once.
+            let moved: Option<f64> = match (at(d, 2), at(d, 3)) { (.Some(r), .Some(t)) => .Some(if at(d, 17) == .Some(1.0) { if r > t { r } else { t } } else { r + t }), _ => .None }
+            let can: Option<f64> = match at(d, 16) { .Some(mbit) => if mbit > 0.0 { .Some(mbit * 125000.0 * d.secs) } else { .None }, .None => .None }
+            [each_sec(d, "rxpck/s", 0), each_sec(d, "txpck/s", 1), speed_of(d, "rxkB/s", 2), speed_of(d, "txkB/s", 3), each_sec(d, "rxcmp/s", 4), each_sec(d, "txcmp/s", 5), each_sec(d, "rxmcst/s", 6), pct("%ifutil", share(moved, can))]
+        },
+        "net-edev" => numbered(d, 7, ["rxerr/s", "txerr/s", "coll/s", "rxdrop/s", "txdrop/s", "txcarr/s", "rxfram/s", "rxfifo/s", "txfifo/s"]),
+        "net-nfs" => numbered(d, 0, ["call/s", "retrans/s", "read/s", "write/s", "access/s", "getatt/s"]),
+        "net-nfsd" => numbered(d, 0, ["scall/s", "badcall/s", "packet/s", "udp/s", "tcp/s", "hit/s", "miss/s", "sread/s", "swrite/s", "saccess/s", "sgetatt/s"]),
+        "net-sock" => [level(d, "totsck", 0), level(d, "tcpsck", 1), level(d, "udpsck", 2), level(d, "rawsck", 3), level(d, "ip-frag", 4), level(d, "tcp-tw", 5)],
+        "net-sock6" => [level(d, "tcp6sck", 0), level(d, "udp6sck", 1), level(d, "raw6sck", 2), level(d, "ip6-frag", 3)],
+        "net-soft" => { let out: Vec<Item> = numbered(d, 0, ["total/s", "dropd/s", "squeezd/s", "rx_rps/s", "flw_lim/s"]); out.push(level(d, "blg_len", 5)); out },
+        "tty" => numbered(d, 0, ["rcvin/s", "xmtin/s", "framerr/s", "prtyerr/s", "brk/s", "ovrun/s"]),
+        "power-cpu" => [item("MHz", 10, .Num { v: scaled(at(d, 0), 0.001) })],
+        "power-freq" => [item("wghMHz", 10, .Num { v: over(at(d, 0), at(d, 1)) })],
+        "power-fan" => [item("rpm", 10, .Num { v: at(d, 0) }), item("drpm", 10, .Num { v: match (at(d, 0), at(d, 1)) { (.Some(x), .Some(low)) => .Some(x - low), _ => .None } }), device_of(d)],
+        "power-temp" => [item("degC", 10, .Num { v: sensed(d, 0) }), pct("%temp", within(sensed(d, 0), sensed(d, 1), sensed(d, 2))), device_of(d)],
+        "power-in" => [item("inV", 10, .Num { v: sensed(d, 0) }), pct("%in", within(sensed(d, 0), sensed(d, 1), sensed(d, 2))), device_of(d)],
+        "power-bat" => [pct("%cap", at(d, 0)), item("cap/min", 10, .Num { v: at(d, 1) }), item("status", 13, .Word { s: tag(d, 1) })],
+        "power-usb" => [
+            item("idvendor", 10, .Word { s: tag(d, 0) }), item("idprod", 10, .Word { s: tag(d, 1) }), item("maxpower", 10, .Count { v: match at(d, 0) { .Some(x) => .Some(x.to_u64()), .None => .None } }),
+            item("manufact", 24, .Word { s: terminal.sanitize_visible(tag(d, 2)) }), item("product", 32, .Word { s: terminal.sanitize_visible(tag(d, 3)) }),
+        ],
+        _ => [],
+    }
+}
+
+priv fn tag(d: Delta, i: u64) -> str { if i < d.tags.len() { d.tags[i].clone() } else { "-" } }
+priv fn device_of(d: Delta) -> Item { item("DEVICE", 20, .Word { s: terminal.sanitize_visible(tag(d, 1)) }) }
+
+priv fn numbered(d: Delta, from: u64, names: [str]) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in 0..names.len() { out.push(each_sec(d, names[i], from + i)) }
+    out
+}

@@ -32,6 +32,8 @@ exec docker run --rm -e MODE="$mode" -e BLOOD_CPU=generic \
     cp dist/bldstat "/out/linux-$MODE/"
     scripts/compare.sh "$PWD/dist/bstat"
     scripts/compare-sysstat.py dist/bstat
+    scripts/compare-sar.py dist/bstat
     scripts/live-check.py dist/bstat
+    scripts/history-check.py dist/bstat
     scripts/terminal-test.py dist/bstat
 '

@@ -167,24 +167,171 @@ on the error output says so.
 
 ## `bstat net`: network traffic
 
-Measures for one second, then prints each interface's speed and its totals since the machine started. Also answers
-to `bstat vnstat`.
+Also answers to `bstat vnstat`. Alone, it measures for one second, then prints each interface's speed and its totals
+since the machine started, followed by today, yesterday and this month.
 
 | Option | Meaning |
 |---|---|
 | `-l`, `--live` | Keep showing the speed of one interface until Ctrl-C |
-| `-i`, `--iface NAME` | Which interface to show. The default carries your internet traffic |
+| `-i`, `--iface NAME` | Which interface to show |
+| `-s`, `--short` | Every interface on one line each, with the total of the physical ones |
+| `-5`, `--fives` | Traffic in five-minute steps, for two days |
+| `-h`, `--hours` | Traffic by the hour, for four days |
+| `--hours-graph` | A graph of the last 24 hours; -hg for short |
+| `-d`, `--days` | Traffic by the day, for 62 days |
+| `-m`, `--months` | Traffic by the month, for 25 months |
+| `-y`, `--years` | Traffic by the year |
+| `-t`, `--top` | The 20 busiest days |
+| `-b`, `--begin TIME` | Leave out what came before this: a date, or a date and time such as "2027-01-02 09:00" |
+| `-e`, `--end TIME` | Leave out what came after this |
+| `--limit N` | Show at most N rows, the latest ones |
+| `--measure N` | Measure the average speed over N seconds; -tr for short |
+| `-q`, `--query` | Totals only, without measuring the speed |
 | `--bits` | Show speeds in bits instead of bytes |
-| `--count N` | With `--live`, stop after N lines |
+| `--count N` | With --live, stop after N lines |
+| `--shares` | Show traffic to mounted network folders; '--shares --help' lists its own options |
 | `--iflist` | List the interfaces |
-| `--json` | Print JSON; with `--live`, one object per line |
+| `--json` | Print JSON |
+| `--xml` | Print XML |
 
-vnStat's views by hour, day, month and year need recorded history, which this release does not keep. `-h` is
-reserved for hours, as in vnStat, so use `--help` for help.
+Views by hour, day, month and year, and the totals for today and this month, need [recording](#recording-in-the-background).
+Traffic from before the first recording is not known. A number may follow a view, as in `bstat net -d 7`.
+
+- `-h` means hours here, as in vnStat, so use `--help` for help. `-hg` is the hour graph and `-tr 5` measures for five seconds.
+- The combined total in `-s` covers physical interfaces only. Loopback, bridges, containers and tunnels carry the
+  same traffic a second time.
+- Traffic between the last recording and a restart is not counted: up to five minutes of it with the timer.
+- With `--live`, `--json` prints one object per line.
+
+### `bstat net --shares`: network folders
+
+Traffic to mounted Windows, Samba (CIFS) and NFS folders. Linux only. Also answers to `bstat cifsiostat`. It takes an
+[interval and a count](#intervals).
+
+| Option | Meaning |
+|---|---|
+| `-k`, `--kibi` | Speeds in kilobytes |
+| `-m`, `--mebi` | Speeds in megabytes |
+| `-h`, `--readable` | Same as --human --pretty |
+| `--human` | Sizes like 1.5M |
+| `--pretty` | Put the folder's name last |
+| `--dec N` | Decimal places: 0, 1 or 2 |
+| `-t`, `--time` | Print the time of each report |
+| `-y`, `--skip-first` | Skip the report that covers the time since the start |
+| `--json` | Print JSON |
+
+## Reports over time
+
+`bstat` with any of these options reports system activity as `sar` does, as in `bstat -u -d 1 5`. Options can be
+combined. An interval alone, as in `bstat 1 5`, shows processor use.
+
+| Option | Meaning |
+|---|---|
+| `-A`, `--all` | Every report |
+| `-u`, `--cpu[=ALL]` | Processor use; =ALL shows every kind of time |
+| `-P`, `--processors LIST` | Processors to show, such as 0,2-4 or ALL |
+| `-r`, `--memory[=ALL]` | Memory; =ALL adds kernel memory |
+| `-S`, `--swap` | Swap space |
+| `-W`, `--swapping` | Pages swapped in and out |
+| `-B`, `--paging` | Paging and page faults |
+| `-H`, `--hugepages` | Huge pages |
+| `-b`, `--io` | Reads and writes of all disks together |
+| `-d`, `--disk` | Each disk |
+| `-F`, `--filesystems[=MOUNT]` | Filesystems; =MOUNT names them by where they are mounted |
+| `-n`, `--network KINDS` | Network: DEV, EDEV, SOCK, IP, TCP, UDP and others, or ALL |
+| `-q`, `--load[=KINDS]` | Waiting tasks and load: LOAD, CPU, IO, MEM, PSI (the last three together) or ALL |
+| `-w`, `--tasks` | New processes and switches between them |
+| `-v`, `--files` | Open files and other kernel tables |
+| `-I`, `--interrupts[=KIND]` | Interrupts: SUM or ALL |
+| `-m`, `--power KINDS` | Power: CPU, FREQ, FAN, TEMP, IN, BAT, USB or ALL |
+| `-y`, `--tty` | Serial ports |
+| `--dev LIST` | Only these disks |
+| `--fs LIST` | Only these filesystems |
+| `--iface LIST` | Only these network interfaces |
+| `--int LIST` | Only these interrupts |
+| `-z`, `--active` | Leave out devices that did nothing |
+| `-h`, `--readable` | Same as --human --pretty |
+| `--human` | Sizes like 1.5M |
+| `-p`, `--pretty` | Put device names last |
+| `--dec N` | Decimal places: 0, 1 or 2 |
+| `-f`, `--file[=FILE]` | Show saved history: today's, or this file or folder |
+| `-s`, `--start[=HH:MM]` | Show saved history from this time of day on (08:00 when left out) |
+| `-e`, `--end[=HH:MM]` | Show saved history up to this time of day (18:00 when left out) |
+| `--days-ago N` | Show the saved history of N days ago; -1, -2 and so on for short |
+| `-i`, `--every SECONDS` | With saved history, leave at least this many seconds between samples |
+| `-o`, `--output[=FILE]` | Also save every sample to this file, or to today's history |
+| `--export FORMAT` | Print csv, json, xml or svg (a chart) |
+| `--json` | Print JSON, same as --export json |
+
+Most of `-B`, `-H`, `-I`, `-v`, `-y`, `-m` and the network protocols are Linux only. A report the system has no figures
+for says so and exits with status 1; `-A` leaves it out.
+
+### Saved history
+
+`-f`, `-s`, `-e`, `-1` and so on read history saved by `bstat record`:
+
+```sh
+bstat -u -f                       # today
+bstat -u -s 09:00 -e 10:00        # an hour of today
+bstat -d -1 --export svg > d.svg  # yesterday's disks, as a chart
+bstat -u -o day.jsonl 5 12        # show a minute of samples and keep them
+bstat -u -f day.jsonl             # read them back
+```
+
+Your own history is used when there is any, otherwise the system's, and a note on the error output names the one
+chosen. A restart of the machine shows as `RESTART` instead of a false spike. [The files are described here](history-format.md).
+
+### Exports
+
+`--export csv`, `json`, `xml` or `svg` works on live reports and on history. Live, all but JSON need a count as well as an interval. Times carry their offset from UTC. An
+unknown figure is empty in CSV, `null` in JSON and has no `value` in XML. The chart follows the viewer's light or dark
+setting.
+
+## `bstat record`: saving history
+
+| Option | Meaning |
+|---|---|
+| `--keep DAYS` | Days of history to keep, instead of the setting history_days |
+| `--config FILE` | Use this settings file |
+
+History goes to `~/.local/state/bldstat`, or under `XDG_STATE_HOME`; root's goes to `/var/log/bldstat`, where everyone
+can read it. Process names and command lines are never saved.
+
+### Recording in the background
+
+The installer puts a timer in place that runs `bstat record` every five minutes, **switched off**. It prints the
+command that switches it on. For an install in the default place:
+
+On Linux, as yourself:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now bldstat-record.timer
+```
+
+This records while you are logged in; `loginctl enable-linger` keeps it going after you log out. On Linux, as root, for
+the whole machine:
+
+```sh
+systemctl daemon-reload
+systemctl enable --now bldstat-record.timer
+```
+
+On macOS, as yourself:
+
+```sh
+mkdir -p ~/Library/LaunchAgents
+cp ~/.local/share/bldstat/com.bldstat.record.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.bldstat.record.plist
+```
+
+To switch it off, use `systemctl --user disable --now bldstat-record.timer`, or on macOS
+`launchctl bootout gui/$(id -u)/com.bldstat.record` and remove the copied file. Uninstalling does this for you and
+keeps the history, unless you run `uninstall.sh --remove-history`.
 
 ## Settings
 
-The live screen reads `~/.config/bldstat/config.toml`, or the same path under `XDG_CONFIG_HOME`. Every setting is
+The live screen and `bstat record` read `~/.config/bldstat/config.toml`, or the same path under `XDG_CONFIG_HOME`. Every setting is
 optional. A mistake is reported and its default used. Options on the command line win.
 
 ```toml
@@ -192,6 +339,7 @@ refresh_seconds = 1.5     # 0.1 to 3600
 color = "auto"            # or "never"; NO_COLOR works too
 interface = "eth0"        # the network interface to follow
 network_unit = "bytes"    # or "bits"
+history_days = 28         # days of history that bstat record keeps, 1 to 3650
 ```
 
 `bstat net -l` also uses `interface`. Nothing here changes what the other commands or a snapshot prints, except
@@ -217,3 +365,18 @@ which interface a snapshot follows.
 - JSON from `bstat proc` has its own layout, a list of `tasks`.
 - Left out: `iostat -g` and `-f`, and `pidstat -e`.
 - On macOS, `io` has no merged requests or busy time, and `proc` has no threads.
+
+## Differences from sar and sadf
+
+- Without an interval or a history option, a report measures for one second. `sar` would read today's history.
+- History is bldstat's own format. Files made by `sar` or `sadc` cannot be read, nor the other way round.
+- A figure the kernel does not give is `-`, where `sar` prints 0.00.
+- CSV and XML have their own layouts. JSON follows `sadf -j`.
+- `--export` takes the place of `sadf`. Its PCP, raw and conversion modes are left out.
+- Tape drives are left out.
+
+## Differences from vnstat
+
+- Counting is done by a timer every five minutes, not by a daemon that is always running.
+- Left out: image output, alerts, 95th percentile, and editing or merging the database.
+- JSON and XML have their own layouts. vnStat's database cannot be read.

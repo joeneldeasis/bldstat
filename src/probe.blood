@@ -36,6 +36,8 @@ pub struct Host {
     pub clock: str,
     /// Time since the machine started.
     pub uptime_ns: u64,
+    /// Different after every start; empty when the system does not say.
+    pub boot: str = "",
 }
 
 pub service Probe {
@@ -80,14 +82,14 @@ priv fn usage_from(out: [u64]) -> FsUsage {
     FsUsage { unit: out[0], blocks: out[1], free: out[2], avail: out[3], files: out[4], files_free: out[5] }
 }
 
-/// The seven lines `bld_host` writes.
+/// The lines `bld_host` writes.
 pub fn parse_host(text: str) -> Option<Host> {
     let l: Vec<str> = []
     for line in text.lines() { l.push(line.clone()) }
     if l.len() < 7 { return .None }
     .Some(Host {
         system: l[0].clone(), node: l[1].clone(), release: l[2].clone(), machine: l[3].clone(), date: l[4].clone(), clock: l[5].clone(),
-        uptime_ns: num(l[6])?,
+        uptime_ns: num(l[6])?, boot: if l.len() > 7 { l[7].clone() } else { "" },
     })
 }
 

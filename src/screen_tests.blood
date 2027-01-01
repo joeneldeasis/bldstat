@@ -11,7 +11,7 @@ priv fn sample(cols: u64, rows: u64) -> Screen needs { std.sys.Fs, std.sys.Clock
     plant("/proc/net/dev", "a\nb\n lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n eth0: 9000 1 0 0 0 0 0 0 5 1 0 0 0 0 0 0\n")
     plant("/proc/self/mountinfo", MOUNTINFO)
     let s: Screen = Screen { width: cols, height: rows }
-    let all: Collector = try { Collector.open(false)? } catch { std.sys.IoError { .. } => { assert false; return s } }
+    let all: Collector = try { Collector.open(false, [])? } catch { std.sys.IoError { .. } => { assert false; return s } }
     try { s.apply(all.refresh(false)?) } catch { std.sys.IoError { .. } => assert false }
     s
 }

@@ -25,6 +25,7 @@ pub fn render_plain(s: Screen, top: u64) -> str {
     if s.iface() is .Some(i) {
         let n: NetRate = s.rates.nets[i]
         out.push("Net    ${terminal.sanitize_visible(n.name)}  down ${rate(n.rx)}  up ${rate(n.tx)}  since boot ${bytes_str(n.rx_total)} down, ${bytes_str(n.tx_total)} up\n")
+        if totals_of(s.totals, n.name) is .Some(t) { out.push("       today ${bytes_str(t.today.0)} down, ${bytes_str(t.today.1)} up  this month ${bytes_str(t.month.0)} down, ${bytes_str(t.month.1)} up\n") }
     }
     out.push("\n    PID USER          NI   RES S   CPU%  MEM%      TIME+ COMMAND\n")
     for k in 0..(if top == 0 { s.lines.len() } else { std.num.min<u64>(top, s.lines.len()) }) {

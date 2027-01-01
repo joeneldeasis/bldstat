@@ -75,6 +75,7 @@ pub struct Screen {
     /// The interface picked with `n` or in the settings; `None` follows the default route.
     pub picked_iface: Option<str> = .None,
     pub default_iface: Option<str> = .None,
+    pub totals: Vec<Totals> = [],
     /// Speeds of the followed interface, oldest first.
     pub rx_past: Vec<u64> = [],
     pub tx_past: Vec<u64> = [],
@@ -92,6 +93,8 @@ pub struct Update {
     pub load: Option<(u64, u64, u64)>,
     pub uptime: u64,
     pub default_iface: Option<str>,
+    /// Recorded traffic, brought up to date. Empty when none is recorded.
+    pub totals: Vec<Totals> = [],
 }
 
 /// The index in `rates.nets` of the interface the screen follows.
@@ -102,10 +105,10 @@ pub fn Screen.iface(s: Screen) -> Option<u64> {
 priv fn iface_name(s: Screen) -> str { match s.iface() { .Some(i) => s.rates.nets[i].name.clone(), .None => "" } }
 
 pub fn Screen.apply(mut s: Screen, move u: Update) {
-    let Update { rows, rates, memory, limits, pressure, volumes, hardware, load, uptime, default_iface } = u
+    let Update { rows, rates, memory, limits, pressure, volumes, hardware, load, uptime, default_iface, totals } = u
     let before: str = iface_name(s)
     s.rows = rows; s.rates = rates; s.memory = memory; s.limits = limits; s.pressure = pressure
-    s.volumes = volumes; s.hardware = hardware; s.load = load; s.uptime = uptime; s.default_iface = default_iface
+    s.volumes = volumes; s.hardware = hardware; s.load = load; s.uptime = uptime; s.default_iface = default_iface; s.totals = totals
     if before != iface_name(s) { s.rx_past.clear(); s.tx_past.clear() }
     if s.iface() is .Some(i) {
         if s.rates.nets[i].rx is .Some(rx) { s.rx_past.push(rx) }
