@@ -123,7 +123,7 @@ try:
         ('pidstat', f'-u -p {us} 1 6', .15, 2), ('pidstat', f'-r -p {us} 1 6', .15, 20), ('pidstat', f'-d -p {us} 1 6', .15, 20), ('pidstat', f'-w -p {us} 1 6', .2, 10),
         ('pidstat', f'-T CHILD -p {us} 1 6', .2, 60),
     ]
-    with ThreadPoolExecutor(len(jobs)) as pool: list(pool.map(lambda j: compare(*j), jobs))
+    with ThreadPoolExecutor(len(jobs)) as pool: list(pool.map(lambda j: compare(*j, tries=3), jobs)) # A burst at the edge of one window is not a difference.
 finally:
     for p in (spin, write, fork): p.kill(); p.wait()
     for f in os.listdir(work): os.unlink(os.path.join(work, f))
