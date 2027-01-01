@@ -2,7 +2,7 @@
 /// usage, and 3 when a `--warn` limit is exceeded.
 namespace bldstat
 
-pub const VERSION: str = "0.3.1"
+pub const VERSION: str = "0.4.0"
 
 pub fn help_text(name: str) -> str {
     let out: str = "Usage: $name [COMMAND] [OPTIONS]\n\nDisk, memory, network and processes in one command.\n\n"

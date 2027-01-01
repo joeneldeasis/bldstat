@@ -5,6 +5,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-02
+
+### Added
+
+- The live screen groups the machine into panels: processors beside memory, and network beside disk, above the
+  processes. Windows narrower than 80 columns, or too short, keep the plain lines.
+- Disk reads and writes have graphs, as network traffic does.
+- The battery is named `Charging` while it charges and `Battery` otherwise.
+- Plain keyboard characters take the place of frames and graphs when the locale is not UTF-8 and on the Linux text
+  console. The `ascii` setting turns them on or off by hand.
+
+### Changed
+
+- On a terminal, repeated reports of every command update in place. `--scroll` prints one after another, as before.
+
+### Fixed
+
+- `bstat net -l` no longer leaves old lines behind in a narrow window.
+- `bstat -d -p` shows the names of device-mapper volumes, as `sar` does.
+
 ## [0.3.1] - 2027-01-01
 
 The first version with downloads. It includes everything listed under 0.3.0.
@@ -64,7 +84,8 @@ For Linux and macOS. Never published on its own.
 - A settings file for the live screen.
 - A man page, shell completions, and scripts to install and uninstall.
 
-[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/joeneldeasis/bldstat/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/joeneldeasis/bldstat/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/joeneldeasis/bldstat/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/joeneldeasis/bldstat/tree/v0.2.0

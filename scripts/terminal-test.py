@@ -6,16 +6,17 @@ Usage: scripts/terminal-test.py PATH-TO-BSTAT [--svg FILE]
 It emulates just enough of a terminal to read the screen. Renice and kill are tried only on a
 `sleep` started here. --svg also saves a picture of the screen.
 """
+from concurrent.futures import ThreadPoolExecutor
 import os,pty,random,subprocess,sys,time,select,termios,fcntl,struct,signal,re,unicodedata
 class Term:
     def __init__(s,cmd,cols=100,rows=30,env=None):
         s.m,sl=pty.openpty(); s.cols,s.rows=cols,rows; s.size(cols,rows)
-        s.slave=sl; s.before=termios.tcgetattr(s.m); s.out=b''; s.buf=b''; s.reset(); s.raw=False; s.unknown=set()
+        s.slave=sl; s.before=termios.tcgetattr(s.m); s.out=b''; s.buf=b''; s.reset(); s.raw=False; s.wrap=True; s.unknown=set()
         s.pid=os.fork()
         if s.pid==0:
-            os.setsid(); fcntl.ioctl(sl,termios.TIOCSCTTY,0)
+            signal.signal(signal.SIGINT,signal.SIG_DFL); os.setsid(); fcntl.ioctl(sl,termios.TIOCSCTTY,0)
             for i in range(3): os.dup2(sl,i)
-            os.environ.update({'TERM':'xterm-256color','COLORTERM':'truecolor',**(env or {})}); os.closerange(3,64); os.execvp(cmd[0],cmd)
+            os.environ.update({'TERM':'xterm-256color','COLORTERM':'truecolor','LC_ALL':'C.UTF-8',**(env or {})}); os.closerange(3,64); os.execvp(cmd[0],cmd)
     def size(s,c,r): fcntl.ioctl(s.m,termios.TIOCSWINSZ,struct.pack('HHHH',r,c,0,0))
     def reset(s): s.g=[[(' ',None,None,0)]*s.cols for _ in range(s.rows)]; s.x=s.y=0; s.fg=s.bg=None; s.at=0; s.top,s.bottom=0,s.rows-1
     def resize(s,c,r): s.cols,s.rows=c,r; s.reset(); s.size(c,r)
@@ -39,32 +40,36 @@ class Term:
                 m=re.compile(r'\x1b\[([?<>=]?)([\d;:]*)([ $]*)([@-~])|\x1b[\]P_](?:[^\x07\x1b]|\x1b(?!\\))*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>78c]').match(t,i)
                 if not m: s.buf=t[i:].encode(); return
                 i=m.end()
+                if m.group(1)=='?' and m.group(2)=='7': s.wrap=m.group(4)=='h'
                 if m.group(4) and not m.group(1): s.csi(m.group(4),m.group(2))
                 continue
             i+=1
             if c=='\r': s.x=0
-            elif c=='\n':
-                if s.y==s.bottom: s.g[s.top:s.bottom+1]=s.g[s.top+1:s.bottom+1]+[[(' ',None,s.bg,0)]*s.cols]
-                else: s.y=min(s.y+1,s.rows-1)
+            elif c=='\n': s.feed_line()
             elif c=='\b': s.x=max(s.x-1,0)
             elif ord(c)>=32:
                 w=2 if unicodedata.east_asian_width(c) in 'WF' else 0 if unicodedata.combining(c) else 1
+                if w and s.x+w>s.cols and s.wrap: s.x=0; s.feed_line()
                 if w and s.y<s.rows and s.x<s.cols:
                     s.g[s.y][s.x]=(c,s.fg,s.bg,s.at)
                     if w==2 and s.x+1<s.cols: s.g[s.y][s.x+1]=('',s.fg,s.bg,s.at)
                 s.x+=w
+    def feed_line(s):
+        if s.y==s.bottom: s.g[s.top:s.bottom+1]=s.g[s.top+1:s.bottom+1]+[[(' ',None,s.bg,0)]*s.cols]
+        else: s.y=min(s.y+1,s.rows-1)
     def csi(s,f,p):
         n=[int(v) if v else 0 for v in re.split('[;:]',p)] if p else [0]; a=max(n[0],1)
         if f in 'Hf': s.y=min(max(n[0],1),s.rows)-1; s.x=min(max(n[1] if len(n)>1 else 1,1),s.cols)-1
         elif f=='G': s.x=a-1
         elif f=='d': s.y=a-1
-        elif f=='A': s.y-=a
-        elif f=='B': s.y+=a
+        elif f=='A': s.y=max(s.y-a,0)
+        elif f=='B': s.y=min(s.y+a,s.rows-1)
         elif f=='C': s.x+=a
         elif f=='D': s.x-=a
         elif f=='X':
             for k in range(s.x,min(s.x+a,s.cols)): s.g[s.y][k]=(' ',None,s.bg,0)
         elif f=='K':
+            s.x=min(s.x,s.cols-1)  # A full line leaves the cursor on its last character.
             r=range(s.x,s.cols) if n[0]==0 else range(0,s.x+1) if n[0]==1 else range(s.cols)
             for k in r: s.g[s.y][k]=(' ',None,s.bg,0)
         elif f=='J':
@@ -139,7 +144,7 @@ def main():
     bstat = os.path.abspath(sys.argv[1])
     t = Term([bstat], 110, 30); t.pump(2.5)
     first = t.text()
-    check('first screen', all(w in first for w in ('Mem', 'Swp', 'Load', 'Processes', 'COMMAND', 'F10')) and '%]' in first, first)
+    check('first screen', all(w in first for w in ('┌ CPU', '┌ Memory', '┌ Network', 'Load', 'Processes', 'COMMAND', 'F10')), first)
     if '--svg' in sys.argv: t.svg(sys.argv[sys.argv.index('--svg') + 1], 'The bldstat live screen')
     t.key(b'\t'); check('disks tab', 'MOUNTED ON' in t.text(), t.text())
     t.key(b'\t'); check('network tab', 'INTERFACE' in t.text(), t.text())
@@ -147,11 +152,45 @@ def main():
     t.key(b'\t'); t.key(b'\x1bOP'); check('help', 'send a signal' in t.text(), t.text())
     t.key(b' '); t.resize(60, 16); t.pump(.5)
     check('resize', 'Processes' in t.text() and 'COMMAND' in t.text(), t.text())
+    check('plain lines when small', 'Mem [' in t.text() and '┌' not in t.text(), t.text())
+    t.resize(110, 30); t.pump(.5)
+    edges = [l for l in t.text().split('\n') if l[:1] in '┌│└' and l]
+    check('panels return and line up', len(edges) >= 10 and all(len(''.join(c[0] or ' ' for c in r).rstrip()) == 110 for r in t.g[:len(edges)]), t.text())
     t.key(b'q'); left_clean('quit with q', t.end())
     check('every terminal command was understood', not t.unknown, t.unknown)
     t = Term([bstat], 100, 30); t.pump(.7); t.key(b'\x03'); left_clean('quit with Ctrl-C', t.end())
     t = Term([bstat], 100, 30); t.pump(.7); os.kill(t.pid, signal.SIGTERM); left_clean('killed from outside', t.end(), (0, 15, 143))
     t = Term([bstat], 100, 30, {'NO_COLOR': '1'}); t.pump(.7); check('NO_COLOR', all(c[1] is None for r in t.g for c in r)); t.key(b'q'); t.end()
+
+    for name, env in (('LC_ALL=C', {'LC_ALL': 'C'}), ('the Linux console', {'TERM': 'linux'})):
+        t = Term([bstat], 110, 30, env); t.pump(1.2); s = t.text()
+        check('plain characters with ' + name, s.isascii() and '+ CPU -' in s, s); t.key(b'q'); left_clean('quit with ' + name, t.end())
+
+    # Repeated reports redraw in place, and --scroll does not. Each is known by its heading.
+    # They wait most of the time, so they run together.
+    repeated = {'io': (['io', '-d', '1'], 'Device '), 'cpu': (['cpu', '1'], '%usr'), 'proc': (['proc', '1'], ' PID'), 'mem': (['mem', '-s', '1'], 'total'),
+                'reports': (['-u', '1'], '%user'), 'several reports': (['-u', '-r', '1'], 'kbmemfree')}
+    def repeat(item):
+        name, (args, head) = item; found = []
+        say = lambda what, ok, s='': found.append((name + ' ' + what, ok, s))
+        def stopped(t):
+            t.key(b'\x03', .6); r = t.end(); say('stops with Ctrl-C', isinstance(r, dict) and r['restored'], r)
+        t = Term([bstat, *args], 110, 40); t.pump(4.2); s = t.text(); say('in place', s.count(head) == 1, s)
+        t.resize(70, 12); t.pump(2.5); s = t.text(); say('in a small window', s.count(head) == 1, s)
+        t.key(b'\x03', .6); s = t.text()
+        if name in ('cpu', 'proc', 'reports', 'several reports'): say('ends with averages', 'Average:' in s, s)
+        r = t.end(); say('stops with Ctrl-C', isinstance(r, dict) and r['restored'], r)
+        t = Term([bstat, *args, '--scroll'], 110, 400); t.pump(4.2); s = t.text()
+        # One-line reports repeat their headings only now and then.
+        say('--scroll', s.count(':') > 6 if name in ('cpu', 'reports') else s.count(head) >= 3, s); stopped(t)
+        piped = subprocess.run([bstat, *args, *(['-c', '2'] if name == 'mem' else ['2'])], capture_output=True, text=True).stdout
+        say('gives a pipe every report', '\x1b' not in piped and len(piped.splitlines()) >= 5, piped)
+        return found
+    with ThreadPoolExecutor(3) as pool:
+        for found in pool.map(repeat, repeated.items()):
+            for one in found: check(*one)
+    t = Term([bstat, 'proc', '-p', 'ALL', '1'], 100, 5); t.pump(3.5); s = t.text(); check('proc says what is left out', s.count('not shown') == 1 and s.count(' PID') == 1, s); t.key(b'\x03'); t.end()
+    t = Term([bstat, 'net', '-l'], 50, 20); t.pump(4); s = t.text(); check('net -l in place when lines wrap', s.count('since start') == 1 and s.count('  down ') == 1, s); t.key(b'\x03'); t.end()
 
     # A random length, so that no other command line can match the filter.
     length = '%d.%d' % (random.randrange(10**6, 10**7), random.randrange(10**6, 10**7))

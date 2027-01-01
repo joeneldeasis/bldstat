@@ -5,6 +5,8 @@ namespace bldstat
 pub struct Settings {
     pub refresh_ms: u64 = 1500,
     pub color: bool = true,
+    /// Draw the live screen with plain characters only. `None` decides by `needs_ascii`.
+    pub ascii: Option<bool> = .None,
     pub interface: Option<str> = .None,
     /// Show network speeds in bits rather than bytes.
     pub bits: bool = false,
@@ -39,6 +41,7 @@ pub fn parse_settings(text: str) -> (Settings, Vec<str>) {
                 .Str { v } => if v == "auto" { out.color = true } else if v == "never" { out.color = false } else { notes.push("color must be \"auto\" or \"never\"") },
                 _ => notes.push("color must be \"auto\" or \"never\""),
             },
+            "ascii" => match e.value { .Bool { v } => out.ascii = .Some(v), _ => notes.push("ascii must be true or false") },
             "interface" => match e.value { .Str { v } => out.interface = .Some(v.clone()), _ => notes.push("interface must be a name in quotes") },
             "network_unit" => match e.value {
                 .Str { v } => if v == "bytes" { out.bits = false } else if v == "bits" { out.bits = true } else { notes.push("network_unit must be \"bytes\" or \"bits\"") },
@@ -52,6 +55,20 @@ pub fn parse_settings(text: str) -> (Settings, Vec<str>) {
         }
     }
     (out, notes)
+}
+
+/// Whether the terminal is unlikely to show more than plain characters: the locale is not UTF-8,
+/// or this is the Linux text console, whose fonts lack the graphs.
+pub fn needs_ascii() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("TERM") == .Some("linux") { return true }
+    // The first of these that is set decides, as in every other program.
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        let given: str = std.sys.Env.var(name) ?? ""
+        if given.len() == 0 { continue }
+        let lower: str = std.text.ascii_lower_str(given)
+        return !(lower.contains("utf-8") || lower.contains("utf8"))
+    }
+    true
 }
 
 /// Loads the file named by `--config`, or the usual one. A missing usual file is not a mistake.

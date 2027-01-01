@@ -23,7 +23,7 @@ src/
   live             the live screen's loop, and collecting its readings
   screen           what the screen holds and what each key does
   view             sorting, filtering and the process tree
-  paint, palette   drawing
+  paint, panels    drawing, with palette for the colors
   snapshot         the text and JSON snapshots
   settings         the settings file
   *_tests          tests beside the code they cover

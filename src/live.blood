@@ -93,7 +93,7 @@ pub fn run_live(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock,
     if c.interval is .Some(secs) {
         match interval_ms(secs) { .Some(ms) => settings.refresh_ms = ms, .None => { std.sys.Stdio.eprintln("$name: --interval needs a number from 0.1 to 3600"); return 2 } }
     }
-    let s: Screen = Screen { home: std.sys.Env.var("HOME") ?? "", bits: settings.bits, picked_iface: match settings.interface { .Some(n) => .Some(n.clone()), .None => .None } }
+    let s: Screen = Screen { ascii: settings.ascii ?? needs_ascii(), home: std.sys.Env.var("HOME") ?? "", bits: settings.bits, picked_iface: match settings.interface { .Some(n) => .Some(n.clone()), .None => .None } }
     if c.once || c.json || !std.sys.Stdio.is_tty(1) {
         for n in notes { std.sys.Stdio.eprintln("$name: $n") }
         return snapshot(name, c, move s)

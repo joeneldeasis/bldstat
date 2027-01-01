@@ -1,0 +1,274 @@
+/// The framed panels at the top of the live screen: a bar for the whole machine, processors beside
+/// memory, and network beside disk. Small windows get the plain lines in `paint.blood` instead.
+namespace bldstat
+
+/// How the panels divide the window.
+@derive(Copy, std.Eq, std.Show)
+pub struct Panels {
+    /// Rows of the top bar: 3 with its frame, 1 without.
+    pub bar: u64,
+    /// Lines inside the processor and memory panels.
+    pub inner: u64,
+    /// Columns of processor meters. 0 shows one meter for them all.
+    pub cols: u64,
+    /// Whether there is a network or a disk to show.
+    pub lower: bool,
+}
+
+pub fn Panels.height(l: Panels) -> u64 { l.bar + l.inner + 2 + (if l.lower { LOWER } else { 0 }) }
+
+/// The name in front of a battery's meter, which says whether it is charging.
+pub fn Battery.label(b: Battery) -> str { if b.state is .Charging { "Charging" } else { "Battery" } }
+
+/// What to say after the meter: the time left, or why there is none. Nothing the label already says.
+pub fn Battery.rest(b: Battery) -> str { if b.state is .Charging && b.minutes is .None { "" } else { b.note() } }
+
+priv const PANELS_FROM: u64 = 80
+priv const LOWER: u64 = 5
+/// Process rows that always remain, and the tabs, column names and footer around them.
+priv const LEAST_ROWS: u64 = 7
+priv const AROUND: u64 = 3
+/// The narrowest processor meter: a number, a bar and a percentage.
+priv const CORE_LEAST: u64 = 16
+
+/// A line of the memory panel. The order is the order on screen.
+@derive(Copy, std.Eq, std.Show)
+priv enum Gauge { Ram, Swap, Limit, Space { nth: u64 }, Card }
+
+priv fn has_swap(s: Screen) -> bool { match shown_memory(s).0 { .Some(m) => m.swap_total > 0, .None => false } }
+
+/// The gauges that fit in `room` lines. The first of each kind come before further disks.
+priv fn gauges(s: Screen, room: u64) -> Vec<Gauge> {
+    let disks: u64 = headline(s.volumes).len()
+    let wanted: Vec<Gauge> = [.Ram]
+    if has_swap(s) { wanted.push(.Swap) }
+    if disks > 0 { wanted.push(.Space { nth: 0 }) }
+    if s.hardware.gpus.len() > 0 { wanted.push(.Card) }
+    if s.limits.memory is .Some(_) || s.limits.cpu_hundredths is .Some(_) { wanted.push(.Limit) }
+    for nth in 1..std.num.max<u64>(disks, 1) { wanted.push(.Space { nth }) }
+    let most: u64 = std.num.min<u64>(wanted.len(), room)
+    let out: Vec<Gauge> = []
+    for i in 0..most { if wanted[i] is .Ram | .Swap { out.push(wanted[i]) } }
+    for i in 0..most { if wanted[i] is .Limit { out.push(wanted[i]) } }
+    for i in 0..most { if wanted[i] is .Space { .. } { out.push(wanted[i]) } }
+    for i in 0..most { if wanted[i] is .Card { out.push(wanted[i]) } }
+    out
+}
+
+/// How many gauges are worth making the panel taller for: one of each kind.
+priv fn base_gauges(s: Screen) -> u64 {
+    let n: u64 = gauges(s, 1000).len()
+    let disks: u64 = headline(s.volumes).len()
+    if disks > 1 { n + 1 - disks } else { n }
+}
+
+/// The panels for this window, or `None` when it is too small for them.
+pub fn panels_of(s: Screen) -> Option<Panels> {
+    if s.width < PANELS_FROM { return .None }
+    let lower: bool = s.rates.nets.len() + s.rates.disks.len() > 0
+    let cores: u64 = s.rates.cores.len()
+    let most_cols: u64 = (s.width / 2 - 4) / CORE_LEAST
+    for bar in [3u64, 1] {
+        let fixed: u64 = bar + 2 + (if lower { LOWER } else { 0 }) + LEAST_ROWS + AROUND
+        if s.height < fixed + 2 { continue }
+        let room: u64 = std.num.min<u64>(s.height - fixed, std.num.clamp<u64>(s.height / 5, 4, 15))
+        // Without its frame the bar leaves two more lines; take them when they are needed.
+        if bar == 3 && room < 4 && (base_gauges(s) > room || div_up(cores, most_cols) > room) { continue }
+        let cols: u64 = if cores == 0 { 0 } else { div_up(cores, room) }
+        if cols > most_cols { cols = 0 }
+        // One meter for all leaves its other lines to a strip with a mark for each processor.
+        let rows: u64 = if cols == 0 { std.num.min<u64>(room, 4) } else { div_up(cores, cols) }
+        let inner: u64 = std.num.min<u64>(room, std.num.max<u64>(rows, base_gauges(s)))
+        return .Some(Panels { bar, inner, cols, lower })
+    }
+    .None
+}
+
+/// A frame with a title. Answers the first column inside and how many there are.
+priv fn framed(mut g: terminal.Grid, p: Palette, x: u64, y: u64, w: u64, h: u64, title: str, subject: str) -> (u64, u64) {
+    border(mut g, x, y, w, h, ink(p.frame, plain()))
+    let end: u64 = x + w - 2
+    let at: u64 = put(mut g, x + 1, y, end, " $title ", ink_bold(p.accent, plain()))
+    if subject.len() > 0 { let _ = put(mut g, at, y, end, "${ui.tokens.fit(terminal.sanitize_visible(subject), std.u64.saturating_sub(end, at + 1), ui.tokens.Cut.Right)} ", ink(p.text, plain())) }
+    (x + 2, w - 4)
+}
+
+/// The battery's meter, brackets included.
+priv const BATTERY: u64 = 12
+
+/// The battery at the right end of the bar: its name, a meter and, with room for it, the
+/// time left. Answers where it starts.
+priv fn paint_battery(mut g: terminal.Grid, p: Palette, b: Battery, y: u64, end: u64, room: u64) -> u64 {
+    let charging: bool = b.state is .Charging
+    let need: u64 = b.label().len() + 1 + BATTERY
+    let note: str = b.rest()
+    if need > room { return end }
+    if note.len() == 0 || need + 2 + note.len() > room { note = "" } else { need += 2 + note.len() }
+    let start: u64 = end - need
+    let x: u64 = put(mut g, start, y, end, b.label(), ink_dim(p, plain())) + 1
+    let level: u64 = if charging || b.percent > 40 { 0 } else if b.percent > 20 { 500 } else { 1000 }
+    // Anything above empty shows a mark.
+    meter_in(mut g, p, x, y, BATTERY, if b.percent == 0 { 0 } else { std.num.max<u64>(b.percent * 10, 100) }, "${b.percent}%", heat(p, level))
+    if note.len() > 0 { let _ = put(mut g, x + BATTERY + 2, y, end, note, ink_dim(p, plain())) }
+    start
+}
+
+priv fn paint_bar(mut g: terminal.Grid, s: Screen, l: Panels) {
+    let p: Palette = s.pal
+    if l.bar == 3 { border(mut g, 0, 0, g.cols, 3, ink(p.frame, plain())) }
+    let (x, y, end): (u64, u64, u64) = (2, l.bar / 2, g.cols - 2)
+    let (tasks, threads, running) = task_counts(s)
+    let facts: Vec<(str, str)> = [("Load", load_str(s)), ("Up", uptime_str(s.uptime)), ("Tasks", "$tasks"), ("Running", "$running")]
+    let need: u64 = 0
+    for f in facts { need += f.0.str_width() + f.1.str_width() + 4 }
+    let stop: u64 = end
+    if s.hardware.batteries.len() > 0 {
+        // The time left gives way before the facts do; the meter stays.
+        let least: u64 = s.hardware.batteries[0].label().len() + 1 + BATTERY
+        stop = paint_battery(mut g, p, s.hardware.batteries[0], y, end, std.num.max<u64>(std.u64.saturating_sub(end - x, need), least)) - 2
+    }
+    facts.push(("Threads", "$threads"))
+    if s.pressure.cpu is .Some(_) { facts.push(("Waiting: cpu", pressure_str(s.pressure.cpu))) }
+    if s.pressure.memory is .Some(_) { facts.push(("memory", pressure_str(s.pressure.memory))) }
+    if s.pressure.io is .Some(_) { facts.push(("io", pressure_str(s.pressure.io))) }
+    pairs(mut g, p, x, y, stop, facts)
+}
+
+priv fn paint_cores(mut g: terminal.Grid, s: Screen, l: Panels, x: u64, y: u64, w: u64) {
+    let p: Palette = s.pal
+    let cores: u64 = s.rates.cores.len()
+    if l.cols == 0 {
+        let from: u64 = put(mut g, x, y, x + w, if cores > 0 { "All $cores" } else { "All" }, ink(p.text, plain()))
+        meter(mut g, p, from, y, std.u64.saturating_sub(x + w, from), s.rates.cpu ?? 0, share_str(s.rates.cpu))
+        for i in 0..std.num.min<u64>(cores, w * (l.inner - 1)) {
+            let busy: u64 = s.rates.cores[i] ?? 0
+            let level: u64 = std.num.min<u64>(busy * 7 / 1000, 7)
+            let _ = put(mut g, x + i % w, y + 1 + i / w, x + w, SPARK[level * 3..level * 3 + 3], ink(heat(p, busy), plain()))
+        }
+        return
+    }
+    let rows: u64 = div_up(cores, l.cols)
+    let digits: u64 = "${cores - 1}".len()
+    for i in 0..cores {
+        // Spread over the whole width, so that the last column ends at the edge.
+        let from: u64 = i / rows * (w + 2) / l.cols
+        let cell: u64 = (i / rows + 1) * (w + 2) / l.cols - from
+        let (at, line): (u64, u64) = (x + from, y + i % rows)
+        put_right(mut g, at, line, digits, "$i", ink(p.text, plain()))
+        meter(mut g, p, at + digits, line, cell - 2 - digits, s.rates.cores[i] ?? 0, share_str(s.rates.cores[i]))
+    }
+}
+
+priv fn busiest_card(s: Screen) -> u64 {
+    let best: u64 = 0
+    for i in 0..s.hardware.gpus.len() { if (s.hardware.gpus[i].busy_percent ?? 0) > (s.hardware.gpus[best].busy_percent ?? 0) { best = i } }
+    best
+}
+
+/// A gauge's name, how full it is, and its figure. `room` is what name and figure may take up.
+priv fn gauge_text(s: Screen, k: Gauge, room: u64) -> (str, Option<u64>, str) {
+    let (memory, own) = shown_memory(s)
+    match k {
+        .Ram => match memory {
+            .Some(m) => (if own { "Box" } else { "Mem" }, .Some(procs.tenths_of(m.used, m.total)), "${bytes_str(m.used)}/${bytes_str(m.total)}"),
+            .None => ("Mem", .None, "-"),
+        },
+        .Swap => match memory {
+            .Some(m) => ("Swap", .Some(procs.tenths_of(m.swap_used(), m.swap_total)), "${bytes_str(m.swap_used())}/${bytes_str(m.swap_total)}"),
+            .None => ("Swap", .None, "-"),
+        },
+        .Limit => ("Limit", .None, ""),
+        .Space { nth } => {
+            let (target, i): (str, u64) = headline(s.volumes)[nth].clone()
+            let v: Volume = s.volumes[i]
+            let full: Option<u64> = match v.row.percent() { .Some(n) => .Some(n * 10), .None => .None }
+            let figure: str = v.trouble() ?? "${size_cell(v.row.used)}/${size_cell(v.row.size)}"
+            ("Disk ${ui.tokens.fit(terminal.sanitize_visible(target), std.num.clamp<u64>(room / 3, 7, 24), ui.tokens.Cut.Left)}", full, figure)
+        },
+        .Card => {
+            let card: Gpu = s.hardware.gpus[busiest_card(s)]
+            let busy: str = match card.busy_percent { .Some(b) => "$b%", .None => "-" }
+            let (name, note): (str, str) = (terminal.sanitize_visible(card.name), card.note())
+            // The name and the note are shown whole or not at all.
+            let title: str = if name.len() + 4 <= std.num.max<u64>(room / 3, 8) { "GPU $name" } else { "GPU" }
+            (title, match card.busy_percent { .Some(b) => .Some(b * 10), .None => .None }, if note.len() > 0 && note.len() + 9 <= room / 2 { "${pad(busy, 4, true)} $note" } else { busy })
+        },
+    }
+}
+
+priv fn paint_gauges(mut g: terminal.Grid, s: Screen, l: Panels, x: u64, y: u64, w: u64) {
+    let p: Palette = s.pal
+    let list: Vec<Gauge> = gauges(s, l.inner)
+    let names: u64 = 4
+    for k in list {
+        let (name, _, _) = gauge_text(s, k, w)
+        names = std.num.max<u64>(names, name.str_width())
+    }
+    for i in 0..list.len() {
+        let (name, full, figure) = gauge_text(s, list[i], w)
+        let _ = put(mut g, x, y + i, x + w, name, ink(p.text, plain()))
+        if list[i] is .Limit {
+            let parts: Vec<(str, str)> = []
+            if s.limits.memory is .Some(m) { parts.push(("memory", bytes_str(m.total))) }
+            if s.limits.cpu_hundredths is .Some(c) { parts.push(("cpu", hundredths_str(c))) }
+            if s.limits.memory is .Some(_) { parts.push(("c", if s.show_host { "container" } else { "host" })) }
+            pairs(mut g, p, x + names + 1, y + i, x + w, parts)
+            continue
+        }
+        meter(mut g, p, x + names + 1, y + i, std.u64.saturating_sub(w, names + 1), full ?? 0, figure)
+    }
+}
+
+/// A speed with its past drawn beside it.
+priv fn paint_speed(mut g: terminal.Grid, p: Palette, x: u64, y: u64, w: u64, name: str, speed: str, past: [u64], color: terminal.Color) {
+    let _ = put(mut g, x, y, x + w, name, ink(p.text, plain()))
+    put_right(mut g, x + 6, y, 8, speed, ink(p.strong, plain()))
+    let _ = put(mut g, x + 15, y, x + w, spark(past, std.u64.saturating_sub(w, 15)), ink(color, plain()))
+}
+
+priv fn paint_network(mut g: terminal.Grid, s: Screen, x: u64, y: u64, w: u64) {
+    let p: Palette = s.pal
+    let .Some(i) = s.iface() else { let _ = framed(mut g, p, x, y, w, LOWER, "Network", ""); return }
+    let n: NetRate = s.rates.nets[i]
+    let (at, room) = framed(mut g, p, x, y, w, LOWER, "Network", n.name)
+    paint_speed(mut g, p, at, y + 1, room, "down", speed_str(n.rx, s.bits), s.rx_past, heat(p, 0))
+    paint_speed(mut g, p, at, y + 2, room, "up", speed_str(n.tx, s.bits), s.tx_past, heat(p, 0))
+    let facts: Vec<(str, str)> = []
+    match totals_of(s.totals, n.name) {
+        .Some(t) => { facts.push(("today", bytes_str(t.today.0 + t.today.1))); facts.push(("month", bytes_str(t.month.0 + t.month.1))) },
+        .None => facts.push(("since boot", "${bytes_str(n.rx_total)} down, ${bytes_str(n.tx_total)} up")),
+    }
+    pairs(mut g, p, at, y + 3, at + room, facts)
+}
+
+priv fn paint_disk(mut g: terminal.Grid, s: Screen, x: u64, y: u64, w: u64) {
+    let p: Palette = s.pal
+    let .Some(i) = s.main_disk() else { return }
+    let d: DiskRate = s.rates.disks[i]
+    let (at, room) = framed(mut g, p, x, y, w, LOWER, "Disk", d.name)
+    let none: Vec<u64> = []
+    let (read, write): (Vec<u64>, Vec<u64>) = for past in s.disks_past { if past.name == d.name { break (past.read.clone(), past.write.clone()) } } else { (none.clone(), none.clone()) }
+    paint_speed(mut g, p, at, y + 1, room, "read", speed_str(d.read, false), read, heat(p, 500))
+    paint_speed(mut g, p, at, y + 2, room, "write", speed_str(d.write, false), write, heat(p, 500))
+    let after: u64 = put(mut g, at, y + 3, at + room, "busy", ink(p.text, plain())) + 2
+    match d.busy_tenths {
+        .Some(b) => meter(mut g, p, after, y + 3, at + room - after, b, share_str(.Some(b))),
+        .None => { let _ = put(mut g, after, y + 3, at + room, "-", ink_dim(p, plain())) },
+    }
+}
+
+pub fn paint_panels(mut g: terminal.Grid, s: Screen, l: Panels) {
+    let p: Palette = s.pal
+    let half: u64 = g.cols / 2
+    paint_bar(mut g, s, l)
+    let (left, left_w) = framed(mut g, p, 0, l.bar, half, l.inner + 2, "CPU", "")
+    paint_cores(mut g, s, l, left, l.bar + 1, left_w)
+    let (right, right_w) = framed(mut g, p, half, l.bar, g.cols - half, l.inner + 2, "Memory", "")
+    paint_gauges(mut g, s, l, right, l.bar + 1, right_w)
+    if !l.lower { return }
+    let y: u64 = l.bar + l.inner + 2
+    // With only one of the two, it takes the whole width.
+    if s.rates.disks.len() == 0 { paint_network(mut g, s, 0, y, g.cols) }
+    else if s.rates.nets.len() == 0 { paint_disk(mut g, s, 0, y, g.cols) }
+    else { paint_network(mut g, s, 0, y, half); paint_disk(mut g, s, half, y, g.cols - half) }
+}

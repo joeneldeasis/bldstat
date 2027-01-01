@@ -111,3 +111,24 @@ test "growth between readings, and a reused number starts again" {
     tally(mut seen, doing(.None, one_task(1, 20)))
     assert seen.get_cloned(10) is .Some(t) && t.n == 2 && t.sums[0] == .Some(30)
 }
+
+priv fn use_table(rows: [Doing], look: ProcLook) -> str { report(rows, [Sheet.Use], Base { secs: 1.0, ncpu: 1, mem_total: 1 }, look, "a", "b", true, false) }
+
+test "a list too long for the window keeps the busiest processes" {
+    provide { FakeProbe } {
+        let rows: Vec<Doing> = []
+        for i in 0..40u64 {
+            let d = doing(.None, one_task(1, 20_000_000 + i % 30 * 10_000_000))[0].clone()
+            d.task.pid = 100 + i.to_u32()
+            rows.push(d)
+        }
+        let look = ProcLook { users: .None, threads: false, long: false, every: false, style: Style { bytes: true } }
+        let text = fitting(rows, [Sheet.Use], look, |some: [Doing]| -> str { use_table(some, look) })
+        // The heading takes two lines at this width.
+        assert lines_taken(text, 80) == 23
+        assert text.ends_with("21 less busy not shown: use a taller window or --scroll\n")
+        // Process 129 did the most and 100 the least.
+        assert text.contains("       129 ") && !text.contains("       100 ") && text.find("       128 ")? < text.find("       129 ")?
+        assert !fitting(rows[..5], [Sheet.Use], look, |some: [Doing]| -> str { use_table(some, look) }).contains("not shown")
+    }
+}

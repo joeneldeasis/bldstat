@@ -58,6 +58,8 @@ pub service Probe {
     fn matches(pattern: str, text: str) -> Option<bool>;
     /// The latest answer of `nvidia-smi`, without waiting for the next one.
     fn nvidia() -> Option<str>;
+    /// Columns and rows of the window on standard output, or 80 by 24 when it does not say.
+    fn window() -> (u64, u64);
 }
 
 pub shareable extern service Native {
@@ -93,7 +95,11 @@ pub fn parse_host(text: str) -> Option<Host> {
     })
 }
 
-pub layer SystemProbe: Probe needs { Native } {
+pub layer SystemProbe: Probe needs { Native, std.os.Libc } {
+    fn window() -> (u64, u64) {
+        let (cols, rows): (u64, u64) = match (try std.os.term_winsize(1)) { .Ok(w) => (w.cols.to_u64(), w.rows.to_u64()), .Err(_) => (0, 0) }
+        (if cols == 0 { 80 } else { cols }, if rows == 0 { 24 } else { rows })
+    }
     fn snapshot(source: Source) -> Option<str> {
         if std.os.target() is .Linux { return .None }
         loop (cap: u64 = 16384) {

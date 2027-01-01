@@ -16,6 +16,8 @@ pub struct SharesCli {
     @cli.Command(value_name: "N") pub dec: Option<u64>,
     /// Print the time of each report
     @cli.Command(short: "t") pub time: bool,
+    /// On a terminal, print each report below the last instead of in its place
+    pub scroll: bool,
     /// Skip the report that covers the time since the start
     @cli.Command(short: "y") pub skip_first: bool,
     /// Print JSON
@@ -139,6 +141,7 @@ pub fn run_shares(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdi
     let from_start: bool = !(c.skip_first && t.interval > 0)
     let pace: Pace = Pace.begin(t, match t.count { .Some(n) => .Some(if from_start { n - 1 } else { n }), .None => .None })
     let before: Option<SharesReading> = .None
+    let screen: Redraw = Redraw.begin(t.repeats() && !c.json && !c.scroll)
     let first: bool = true
     if !from_start {
         if !pace.wait() { return emit(if c.json { JSON_CLOSE } else { "" }) }
@@ -169,7 +172,7 @@ pub fn run_shares(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdi
             parts.push(json_rows("shares", rows))
             text = json_reading(parts, first)
         } else { text.push("\n") }
-        if send(text) is .Some(code) { return code }
+        if screen.show(text) is .Some(code) { return code }
         first = false
         if !pace.wait() { return emit(if c.json { JSON_CLOSE } else { "" }) }
         before = .Some(last)

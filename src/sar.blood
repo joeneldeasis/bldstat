@@ -70,6 +70,8 @@ pub struct SarCli {
     @cli.Command(short: "i", value_name: "SECONDS") pub every: Option<u64>,
     /// Also save every sample to this file, or to today's history
     @cli.Command(short: "o", value_name: "FILE", default_missing: "-") pub output: Option<str>,
+    /// On a terminal, print each report below the last instead of in its place
+    pub scroll: bool,
     /// Print csv, json, xml or svg (a chart)
     @cli.Command(value_name: "FORMAT") pub export: Option<str>,
     /// Print JSON, same as --export json
@@ -189,10 +191,10 @@ priv fn sar_heading(r: Report, rows: [Delta], time: str, look: SarLook) -> str {
     "${pad(time, 11, false)}${if r.label == "" || last { "" } else { pad(r.label, r.width, true) }}${heads(items)}${if last { " ${r.label}" } else { "" }}\n"
 }
 
-priv fn lines_for(r: Report, time: str, rows: [Delta], look: SarLook) -> str {
+priv fn lines_for(r: Report, time: str, rows: [Delta], look: SarLook) -> str needs { std.sys.Fs } {
     let out: str = ""
     for d in rows {
-        let name: str = terminal.sanitize_visible(d.n)
+        let name: str = terminal.sanitize_visible(if look.pretty && r.label == "DEV" { volume_name(d.n) } else { d.n.clone() })
         let last: bool = name_last(r, look)
         let front: str = if r.label == "" || last { "" } else if name.str_width() >= r.width { " $name" } else { pad(name, r.width, true) }
         out.push("${pad(time, 11, false)}$front${cells(figures(r.key, d), look.style)}${if last { " $name" } else { "" }}\n")
@@ -340,7 +342,7 @@ priv fn exported(format: Format, h: Host, cpus: u64, readings: [Reading], restar
     }
 }
 
-priv fn show_saved(name: str, c: SarCli, reports: [Report], saved: Saved, span: Span, format: Format, look: SarLook) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+priv fn show_saved(name: str, c: SarCli, reports: [Report], saved: Saved, span: Span, format: Format, look: SarLook) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let steps: Vec<Step> = steps_in(saved.samples, saved.first, span)
     let newest: Sample = saved.samples[saved.samples.len() - 1]
     let .Some(p) = rows_for(c, newest) else { return wrong_usage(name, BAD_CPUS) }
@@ -409,6 +411,7 @@ priv fn follow_sar(name: str, c: SarCli, reports: [Report], t: Timing, format: F
     let readings: Vec<Reading> = []
     let first: bool = true
     let clock: str = h.clock.clone()
+    let screen: Redraw = Redraw.begin(t.repeats() && text_out && !c.scroll)
     loop {
         if !pace.wait() { break }
         let now: Sample = take_sample(sets)
@@ -420,11 +423,11 @@ priv fn follow_sar(name: str, c: SarCli, reports: [Report], t: Timing, format: F
         if stream { text = sar_json(r, look.style.dec, first) } else {
             for i in 0..kept.len() {
                 add_rows(mut sums[i], r.parts[i].rows)
-                if first || kept.len() > 1 || is_list(kept[i], p) { text.push("\n${sar_heading(kept[i], r.parts[i].rows, clock, look)}") }
+                if first || screen.in_place || kept.len() > 1 || is_list(kept[i], p) { text.push("\n${sar_heading(kept[i], r.parts[i].rows, clock, look)}") }
                 text.push(lines_for(kept[i], r.clock, r.parts[i].rows, look))
             }
         }
-        if send(text) is .Some(code) { return code }
+        if screen.show(text) is .Some(code) { return code }
         first = false
         clock = r.clock.clone()
     }
@@ -443,7 +446,7 @@ priv fn save_sample(name: str, path: Option<str>, s: Sample) -> Option<u8> needs
 
 priv fn average_word(r: Report) -> str { if r.set == "fs" { "Summary:" } else { "Average:" } }
 
-priv fn average_text(r: Report, sums: [Running], several: bool, p: Rows, look: SarLook) -> str {
+priv fn average_text(r: Report, sums: [Running], several: bool, p: Rows, look: SarLook) -> str needs { std.sys.Fs } {
     let word: str = average_word(r)
     let rows: Vec<Delta> = averages(sums, r.set)
     "${if several || is_list(r, p) { "\n${sar_heading(r, rows, word, look)}" } else { "" }}${lines_for(r, word, rows, look)}"

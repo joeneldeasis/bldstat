@@ -49,7 +49,9 @@ if f'bldstat {version}"' not in man: problems.append('man/bldstat.1 names anothe
 if f'## [{version}]' not in read('CHANGELOG.md'): problems.append(f'CHANGELOG.md has no entry for {version}')
 
 # No private details: home folders or email addresses.
+ignored = subprocess.run(['git', 'check-ignore', '--stdin'], cwd=root, input='\n'.join(str(p.relative_to(root)) for p in files), capture_output=True, text=True).stdout.splitlines()
 for p in files:
+    if str(p.relative_to(root)) in ignored: continue
     try: text = p.read_text()
     except UnicodeDecodeError: continue
     for hit in re.findall(r'/(?:Users|home)/(?!someone\b)[a-z][\w.-]+|[\w.+-]+@[\w-]+\.(?:com|net|org|io|dev)\b', text):

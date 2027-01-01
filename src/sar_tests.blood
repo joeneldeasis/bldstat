@@ -218,3 +218,14 @@ test "a machine with one kind of sensor has no report for the others" {
     for r in all_acts() { if r.set == "sensors" && s.has(r) { here.push(r.key.clone()) } }
     assert here == ["power-temp"]
 }
+
+test "pretty disk reports name device-mapper volumes as sar does" {
+    provide { std.sys.MemFs } {
+        plant("/sys/block/dm-0/dm/name", "vg-root\n")
+        let rows: Vec<Delta> = []
+        for n in ["dm-0", "dm-1", "sda"] { rows.push(Delta { n: n.clone(), tags: [], v: [], secs: 1.0 }) }
+        let pretty = lines_for(act("disk"), "12:00:00", rows, SarLook { style: Style {}, pretty: true })
+        assert pretty.contains(" vg-root\n") && pretty.contains(" dm-1\n") && pretty.contains(" sda\n") && !pretty.contains("dm-0")
+        assert lines_for(act("disk"), "12:00:00", rows, SarLook { style: Style {}, pretty: false }).contains("dm-0")
+    }
+}

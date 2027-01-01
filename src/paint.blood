@@ -1,5 +1,6 @@
-/// Draws a `Screen`. The top holds one line per subject, then the tabs, the chosen tab's body and a
-/// footer with the keys. Short or narrow windows drop the least needed parts first.
+/// Draws a `Screen`. The top holds panels (see `panels.blood`) or, in a small window, one line per
+/// subject. Then come the tabs, the chosen tab's body and a footer with the keys. Small windows drop
+/// the least needed lines first.
 namespace bldstat
 
 /// The lines above the tabs.
@@ -42,7 +43,7 @@ priv fn head_lines(s: Screen) -> Vec<Head> {
     out
 }
 
-pub fn header_height(s: Screen) -> u64 { head_lines(s).len() }
+pub fn header_height(s: Screen) -> u64 { match panels_of(s) { .Some(l) => l.height(), .None => head_lines(s).len() } }
 
 pub fn Tab.title(t: Tab) -> str { match t { .Processes => "Processes", .Disks => "Disks", .Network => "Network", .System => "System" } }
 
@@ -272,13 +273,13 @@ priv fn paint_head(mut g: terminal.Grid, s: Screen, h: Head, y: u64) {
             if batteries > 0 {
                 let b: Battery = s.hardware.batteries[0]
                 let from: u64 = if gpus > 0 { split + 2 } else { 1 }
-                let _ = put(mut g, from, y, end, "Bat", name)
-                let room: u64 = std.u64.saturating_sub(end, from + 4)
-                let note: str = b.note()
+                let x: u64 = put(mut g, from, y, end, b.label(), name) + 1
+                let room: u64 = std.u64.saturating_sub(end, x)
+                let note: str = b.rest()
                 let bar: u64 = if room >= note.len() + 12 { room - note.len() - 1 } else { room }
                 // A battery is alarming when it is low rather than high.
-                meter_in(mut g, p, from + 4, y, bar, b.percent * 10, "${b.percent}%", heat(p, if b.percent <= 20 && b.state == .Discharging { 1000 } else { 0 }))
-                if bar < room { put_right(mut g, from + 4, y, room, note, dim) }
+                meter_in(mut g, p, x, y, bar, b.percent * 10, "${b.percent}%", heat(p, if b.percent <= 20 && b.state == .Discharging { 1000 } else { 0 }))
+                if bar < room { put_right(mut g, x, y, room, note, dim) }
             }
         },
         .Pressure => {
@@ -550,15 +551,19 @@ pub fn body_lines(s: Screen) -> u64 { body(s).len() }
 
 // ── menus and the footer ──
 
-/// A framed box in the middle of the window. Answers its first inner column and row.
-priv fn frame(mut g: terminal.Grid, p: Palette, w: u64, h: u64, title: str) -> (u64, u64) {
-    let (x, y): (u64, u64) = ((g.cols - w) / 2, (g.rows - h) / 2)
-    terminal.clear_rect(mut g, terminal.rect(x, y, w, h), ink(p.text, plain()))
-    let line = ink(p.accent, plain())
+/// The lines around a box with its corner at `x`, `y`.
+priv fn border(mut g: terminal.Grid, x: u64, y: u64, w: u64, h: u64, line: terminal.Style) {
     for i in 0..w { terminal.put_char(mut g, x + i, y, std.text.Char(0x2500), line); terminal.put_char(mut g, x + i, y + h - 1, std.text.Char(0x2500), line) }
     for i in 0..h { terminal.put_char(mut g, x, y + i, std.text.Char(0x2502), line); terminal.put_char(mut g, x + w - 1, y + i, std.text.Char(0x2502), line) }
     terminal.put_char(mut g, x, y, std.text.Char(0x250C), line); terminal.put_char(mut g, x + w - 1, y, std.text.Char(0x2510), line)
     terminal.put_char(mut g, x, y + h - 1, std.text.Char(0x2514), line); terminal.put_char(mut g, x + w - 1, y + h - 1, std.text.Char(0x2518), line)
+}
+
+/// A framed box in the middle of the window. Answers its first inner column and row.
+priv fn frame(mut g: terminal.Grid, p: Palette, w: u64, h: u64, title: str) -> (u64, u64) {
+    let (x, y): (u64, u64) = ((g.cols - w) / 2, (g.rows - h) / 2)
+    terminal.clear_rect(mut g, terminal.rect(x, y, w, h), ink(p.text, plain()))
+    border(mut g, x, y, w, h, ink(p.accent, plain()))
     let _ = put(mut g, x + 2, y, x + w - 2, " $title ", ink_bold(p.strong, plain()))
     (x + 2, y + 1)
 }
@@ -624,15 +629,47 @@ priv fn paint_footer(mut g: terminal.Grid, s: Screen) {
     }
 }
 
+/// What stands in for a character when only plain ones can be shown.
+priv fn plain_for(text: str) -> u8 {
+    match text {
+        "─" => '-', "│" => '|', "┌" | "┐" | "└" | "┘" | "├" => '+',
+        "▁" => '_', "▂" | "▃" => '.', "▄" | "▅" => ':', "▆" | "▇" | "█" | "▏" => '|',
+        "✓" => '+', "✗" => '!', "▲" | "↑" => '^', "▼" | "↓" => 'v', "…" => '.',
+        _ => '?',
+    }
+}
+
+/// Swaps every character beyond ASCII for a plain one of the same width, which leaves the layout
+/// as it was.
+priv fn only_ascii(mut g: terminal.Grid) {
+    for y in 0..g.rows {
+        for x in 0..g.cols {
+            let text: str = terminal.cell_text(g, x, y)
+            if text.len() == 0 || (text.len() == 1 && text.byte(0) < 128) { continue }
+            let wide: bool = terminal.cell_width(g, x, y) == 2
+            let style: terminal.Style = terminal.cell_style(g, x, y)
+            terminal.put_char(mut g, x, y, std.text.Char(plain_for(text).to_u32()), style)
+            if wide && x + 1 < g.cols { terminal.put_char(mut g, x + 1, y, std.text.Char(' '), style) }
+        }
+    }
+}
+
 pub fn paint(mut g: terminal.Grid, s: Screen) {
+    paint_all(mut g, s)
+    if s.ascii { only_ascii(mut g) }
+}
+
+priv fn paint_all(mut g: terminal.Grid, s: Screen) {
     let p: Palette = s.pal
     if g.cols < MIN_COLS || g.rows < MIN_ROWS {
         if g.rows > 0 { let _ = put(mut g, 0, 0, g.cols, "Window too small", ink(p.text, plain())) }
         return
     }
-    let heads: Vec<Head> = head_lines(s)
-    for y in 0..heads.len() { paint_head(mut g, s, heads[y], y) }
-    let top: u64 = heads.len()
+    let top: u64 = header_height(s)
+    if panels_of(s) is .Some(l) { paint_panels(mut g, s, l) } else {
+        let heads: Vec<Head> = head_lines(s)
+        for y in 0..heads.len() { paint_head(mut g, s, heads[y], y) }
+    }
     paint_tabs(mut g, s, top)
     if s.tab is .Processes { paint_processes(mut g, s, top + 1) } else {
         let lines: Vec<Vec<Piece>> = body(s)

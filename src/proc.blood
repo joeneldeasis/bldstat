@@ -42,6 +42,8 @@ pub struct ProcCli {
     pub human: bool,
     /// Decimal places: 0, 1 or 2
     @cli.Command(value_name: "N") pub dec: Option<u64>,
+    /// On a terminal, print each report below the last instead of in its place
+    pub scroll: bool,
     /// Output format: JSON
     @cli.Command(short: "o", value_name: "FORMAT") pub output: Option<str>,
     /// Print JSON, same as -o JSON
@@ -321,6 +323,7 @@ pub fn run_proc(name: str, args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clo
         return emit(if json { "${json_reading(proc_json_parts(rows, sheets, base, look, now), true)}$JSON_CLOSE" } else { report(rows, sheets, base, look, now, now, true, c.one_line) })
     }
     let pace: Pace = Pace.begin(t, t.count)
+    let screen: Redraw = Redraw.begin(t.repeats() && !json && !c.scroll)
     let last: procs.TaskReading = origin.clone()
     let from: str = stamp(c.epoch, last.now_unix, h)
     let seen: Map<u64, Tally> = Map.new()
@@ -342,11 +345,50 @@ pub fn run_proc(name: str, args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clo
         base.secs = seconds(std.u64.saturating_sub(now.taken_ns, last.taken_ns))
         let rows: Vec<Doing> = doing(.Some(last), now)
         tally(mut seen, rows)
-        if send(if json { json_reading(proc_json_parts(rows, sheets, base, look, to), done == 0) } else { report(rows, sheets, base, look, from, to, !single || done == 0, c.one_line) }) is .Some(code) { break code }
+        let text: str = if json { json_reading(proc_json_parts(rows, sheets, base, look, to), done == 0) } else if screen.in_place {
+            fitting(rows, sheets, look, |some: [Doing]| -> str { report(some, sheets, base, look, from, to, true, c.one_line) })
+        } else { report(rows, sheets, base, look, from, to, !single || done == 0, c.one_line) }
+        if screen.show(text) is .Some(code) { break code }
         last = now
         from = to
         continue(done + 1)
     }
+}
+
+/// The report with as many processes as the window holds: the busiest, in their usual order.
+priv fn fitting(rows: [Doing], sheets: [Sheet], look: ProcLook, draw: [Doing] -> str) -> str needs { Probe } {
+    let (cols, height): (u64, u64) = Probe.window()
+    let shown: Vec<Doing> = []
+    for d in rows { if look.every || (for s in sheets { if active(d, s) { break true } } else { false }) { shown.push(d.clone()) } }
+    let whole: str = draw(shown)
+    // One line for the cursor below the report.
+    if lines_taken(whole, cols) < height { return whole }
+    let order: Vec<(u64, u64)> = []
+    for i in 0..shown.len() { order.push((work_of(shown[i], sheets[0]), i)) }
+    order.sort_by(|a: (u64, u64), b: (u64, u64)| -> Ordering { b.0.cmp(a.0) })
+    let (low, high): (u64, u64) = (0, shown.len())
+    // And one more for the note.
+    while low + 1 < high {
+        let mid: u64 = (low + high) / 2
+        if lines_taken(draw(first_of(shown, order, mid)), cols) + 1 < height { low = mid } else { high = mid }
+    }
+    "${draw(first_of(shown, order, low))}${shown.len() - low} less busy not shown: use a taller window or --scroll\n"
+}
+
+/// The first `n` in `order`, put back in the order of `rows`.
+priv fn first_of(rows: [Doing], order: [(u64, u64)], n: u64) -> Vec<Doing> {
+    let ids: Vec<u64> = []
+    for k in 0..n { ids.push(order[k].1) }
+    ids.sort()
+    [rows[i].clone() for i in ids]
+}
+
+/// What `sheet` measures, or processor time when that is not something that adds up.
+priv fn work_of(d: Doing, sheet: Sheet) -> u64 {
+    let keys: Vec<u64> = match sheet { .Disk => [procs.READ, procs.WRITTEN], _ => telling(sheet) }
+    let sum: u64 = 0
+    for k in if keys.len() > 0 { keys } else { telling(.Use) } { sum = std.u64.saturating_add(sum, d.grown[k] ?? 0) }
+    sum
 }
 
 priv fn stamp(epoch: bool, unix: i64, h: Host) -> str { if epoch { "$unix" } else { h.clock.clone() } }

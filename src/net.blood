@@ -279,7 +279,7 @@ pub fn run_net(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, 
 /// One line a second, rewritten in place on a terminal.
 priv fn follow_net(name: str, c: NetCli, wanted: Option<str>, move first: SystemReading) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Probe } {
     let before: SystemReading = first
-    let inline: bool = std.sys.Stdio.is_tty(1) && !c.json
+    let screen: Redraw = Redraw.begin(!c.json)
     let (down, up): (u64, u64) = (0, 0)
     loop (done: u64 = 0) {
         nap(GAP_MS)
@@ -296,7 +296,7 @@ priv fn follow_net(name: str, c: NetCli, wanted: Option<str>, move first: System
             "${terminal.sanitize_visible(n.name)}  down ${pad(speed_str(n.rx, c.bits), 8, true)}  up ${pad(speed_str(n.tx, c.bits), 8, true)}  packets ${json_dash(n.rx_packets)} in, ${json_dash(n.tx_packets)} out  since start ${bytes_str(down)} down, ${bytes_str(up)} up"
         }
         let last: bool = match c.count { .Some(limit) => done + 1 >= limit, .None => false }
-        if send(if inline { "\r\u{1b}[K$text${if last { "\n" } else { "" }}" } else { "$text\n" }) is .Some(code) { break code }
+        if screen.show("$text\n") is .Some(code) { break code }
         if last { break 0 }
         before = now
         continue(done + 1)

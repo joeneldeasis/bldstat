@@ -36,7 +36,7 @@ test "the screen shows every subject, and its columns fit the window" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
         let s = sample(120, 30)
         let text = drawn(s)
-        for part in ["Mem", "Swp", "8.0G/16G", "Load", "1.20 0.98 0.75", "Disk", "Net", "eth0", "Processes", "READ/s", "COMMAND", "worker", "F10"] { assert text.contains(part) }
+        for part in ["Mem", "8.0G/16G", "Load", "1.20 0.98 0.75", "Disk /", "Network eth0", "Processes", "READ/s", "COMMAND", "worker", "F10"] { assert text.contains(part) }
         for w in [40u64, 50, 64, 79, 80, 96, 200] {
             for h in [10u64, 12, 24, 60] {
                 let _ = s.resize(w, h)
@@ -51,13 +51,189 @@ test "the screen shows every subject, and its columns fit the window" {
 test "graphics and battery appear only when there are any" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
         let s = sample(100, 30)
-        assert !drawn(s).contains("GPU") && !drawn(s).contains("Bat ")
+        assert !drawn(s).contains("GPU") && !drawn(s).contains(" left")
         s.hardware = Hardware { gpus: [Gpu { name: "Card\u{1b}[31m", busy_percent: .Some(5) }, Gpu { name: "Busy", busy_percent: .Some(40), used_bytes: .Some(1 << 30) }], batteries: [Battery { percent: 62, state: .Discharging, minutes: .Some(237) }] }
-        for part in ["GPU Busy", "40%", "1.0G used", "Bat", "62%", "3:57 left"] { assert drawn(s).contains(part) }
+        for part in ["GPU Busy", "40%", "1.0G used", "62%]  3:57 left"] { assert drawn(s).contains(part) }
         s.tab = .System
+        s.resize(100, 50)
         for part in ["Graphics", "Battery", "62%, 3:57 left"] { assert drawn(s).contains(part) }
         assert !drawn(s).contains("\u{1b}")
         for w in [40u64, 56, 80, 200] { let _ = s.resize(w, 24); assert drawn(s).contains("Processes") }
+    }
+}
+
+priv fn cores(n: u64) -> Vec<Option<u64>> { let out: Vec<Option<u64>> = []; for i in 0..n { out.push(.Some(i * 1000 / n)) }; out }
+
+priv fn disk_rate(name: str, read: u64) -> DiskRate { DiskRate { name: name.clone(), read: .Some(read), write: .Some(0), busy_tenths: .Some(180) } }
+
+test "panels line up at every size, and processes keep seven rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(80, 24)
+        let .Some(host) = read_memory() else { assert false; return }
+        for full in [false, true] {
+            if full {
+                s.rates.disks = [disk_rate("nvme0n1", 3000000)]
+                s.hardware = Hardware { gpus: [Gpu { name: "A card with quite a long name", busy_percent: .Some(41), used_bytes: .Some(1 << 30), total_bytes: .Some(1 << 33) }], batteries: [Battery { percent: 82, state: .Charging, minutes: .Some(40) }] }
+                s.memory = .Some(Memory { swap_total: 1 << 31, swap_free: 1 << 30, ..host })
+                s.limits = Limits { memory: .None, cpu_hundredths: .Some(150) }
+            }
+            for n in [1u64, 2, 8, 16, 128] {
+                s.rates.cores = cores(n)
+                for w in [40u64, 79, 80, 81, 96, 120, 200] {
+                    for h in [10u64, 16, 20, 22, 24, 30, 40, 60] {
+                        s.resize(w, h)
+                        let g: terminal.Grid = terminal.new_grid(w, h)
+                        paint(mut g, s)
+                        let top: u64 = header_height(s)
+                        assert row_text(g, top).starts_with("  Processes ")
+                        let .Some(l) = panels_of(s) else { assert w < 80 || h < 24; continue }
+                        assert w >= 80 && s.page() >= 7
+                        assert row_text(g, l.bar).starts_with("┌ CPU ") && row_text(g, l.bar).contains("┌ Memory ")
+                        for y in l.bar + 1..l.bar + 1 + l.inner {
+                            for x in [0u64, w / 2 - 1, w / 2, w - 1] { assert terminal.cell_text(g, x, y) == "│" }
+                            // A space on each side of the frame, so nothing ran into it.
+                            for x in [1u64, w / 2 - 2, w / 2 + 1, w - 2] { assert terminal.cell_text(g, x, y) == " " }
+                        }
+                        for y in l.bar + l.inner + 3..top - 1 { assert terminal.cell_text(g, 0, y) == "│" && terminal.cell_text(g, w - 1, y) == "│" && terminal.cell_text(g, w - 2, y) != "│" }
+                        if l.bar == 3 { assert terminal.cell_text(g, w - 1, 1) == "│" && terminal.cell_text(g, w - 2, 1) == " " }
+                        if full { assert drawn(s).contains("82%]") && drawn(s).contains("Disk nvme0n1") }
+                        // Every figure is whole inside its meter.
+                        assert drawn(s).contains("8.0G/16G]")
+                        if full && l.inner >= 4 { assert drawn(s).contains("1.0G/2.0G]") && (drawn(s).contains("41%]") || drawn(s).contains("41% 1.0G/8.0G]")) && drawn(s).contains("18.0%]") }
+                        if n == 8 && l.cols > 0 { for figure in ["0.0%]", "12.5%]", "50.0%]", "87.5%]"] { assert drawn(s).contains(figure) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a common window shows eight processors in panels" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(80, 24)
+        s.rates.cores = cores(8)
+        assert panels_of(s) == .Some(Panels { bar: 3, inner: 4, cols: 2, lower: true })
+        assert drawn(s).contains("7 ") && drawn(s).contains("87.5%")
+        // The last column of meters ends at the edge, whatever the width.
+        for w in 80..112 { s.resize(w, 24); let g: terminal.Grid = terminal.new_grid(w, 24); paint(mut g, s); assert terminal.cell_text(g, w / 2 - 3, 4) == "]" && terminal.cell_text(g, w / 2 - 4, 4) == "%" }
+        s.resize(80, 24)
+        // A click on a tab's name lands below the panels.
+        let (x, _) = tab_span(.Disks)
+        let _ = s.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: x.to_u32(), row: header_height(s).to_u32(), mods: 0 })
+        assert s.tab == .Disks
+        s.resize(79, 24)
+        assert panels_of(s) is .None && drawn(s).contains("Mem [")
+    }
+}
+
+test "the battery shows its level, and says whether it is charging" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(120, 30)
+        let p: Palette = s.pal
+        let cases: [(u64, Charge, str, u64); 9] = [
+            (82, .Charging, "Charging [|||||||82%]", 0), (15, .Charging, "Charging [||     15%]", 0), (100, .Plugged, "Battery [||||||100%]  plugged in", 0), (41, .Discharging, "Battery [||||   41%]", 0),
+            (40, .Discharging, "Battery [||||   40%]", 500), (20, .Discharging, "Battery [||     20%]", 1000), (3, .Discharging, "Battery [|       3%]", 1000), (0, .Discharging, "Battery [        0%]", 1000), (82, .Unknown, "Battery [|||||||82%]", 0),
+        ]
+        for c in cases {
+            s.hardware = Hardware { gpus: [], batteries: [Battery { percent: c.0, state: c.1, minutes: .None }] }
+            s.resize(120, 30)
+            let g: terminal.Grid = terminal.new_grid(120, 30)
+            paint(mut g, s)
+            assert row_text(g, 1).contains(c.2)
+            assert row_text(g, 1).contains("Charging") == (c.1 is .Charging) && !row_text(g, 1).contains("charging")
+            for x in 0..120 { if terminal.cell_text(g, x, 1) == "|" { assert terminal.cell_style(g, x, 1).fg == heat(p, c.3) } }
+            // The plain lines of a small window say so too.
+            s.resize(60, 24)
+            assert drawn(s).contains("Charging [") == (c.1 is .Charging) && drawn(s).contains("Battery [") == !(c.1 is .Charging)
+        }
+        // The time goes first when there is little room.
+        s.hardware.batteries[0] = Battery { percent: 82, state: .Charging, minutes: .Some(40) }
+        s.resize(80, 24)
+        assert drawn(s).contains("Charging [|||||||82%]") && !drawn(s).contains("0:40 to full")
+        s.resize(120, 24)
+        assert drawn(s).contains("Charging [|||||||82%]  0:40 to full")
+    }
+}
+
+test "plain characters take the place of every other one, and nothing moves" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(80, 24)
+        s.rates.disks = [disk_rate("sda", 9000)]
+        s.rates.cores = cores(128)
+        for n in 0..9u64 { s.rx_past.push(n * 100) }
+        s.hardware = Hardware { gpus: [], batteries: [Battery { percent: 82, state: .Charging, minutes: .Some(40) }] }
+        s.rows[0].args = ["/bin/caf\u{e9}", "\u{65e5}\u{672c}"]
+        let modals: [Modal; 5] = [.None, .Help, .Search, .Sort { choice: 0 }, .User { choice: 0 }]
+        for w in [40u64, 60, 80, 120] {
+            for h in [10u64, 24, 40] {
+                s.resize(w, h)
+                for t in TABS {
+                    s.tab = t
+                    for m in modals {
+                        for tree in [false, true] {
+                            s.modal = m
+                            s.view.layout = if tree { .Tree } else { .Flat }
+                            s.rearrange()
+                            let (normal, simple): (terminal.Grid, terminal.Grid) = (terminal.new_grid(w, h), terminal.new_grid(w, h))
+                            s.ascii = false
+                            paint(mut normal, s)
+                            s.ascii = true
+                            paint(mut simple, s)
+                            for y in 0..h {
+                                for x in 0..w {
+                                    let (was, now): (str, str) = (terminal.cell_text(normal, x, y), terminal.cell_text(simple, x, y))
+                                    assert now.len() == 1 && now.byte(0) >= 32 && now.byte(0) < 127
+                                    if was.len() == 1 { assert was == now }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        s.modal = .None
+        s.view.layout = .Flat
+        s.tab = .Processes
+        s.resize(120, 30)
+        s.rearrange()
+        let text = drawn(s)
+        for part in ["+ CPU ---", "Charging [|||||||82%]  0:40 to full", "__..::|||", "caf?"] { assert text.contains(part) }
+    }
+}
+
+priv fn plain_with(list: [(str, str)]) -> bool fails { std.Malformed } {
+    let map: std.sys.EnvMap = std.sys.EnvMap.from(list)?
+    provide { std.sys.Env.Fixed(move map) } { needs_ascii() }
+}
+
+test "the locale and the terminal decide whether plain characters are needed" {
+    assert !plain_with([("LANG", "en_US.UTF-8")])? && !plain_with([("LANG", "C.utf8")])?
+    assert plain_with([("LANG", "C")])? && plain_with([("TERM", "xterm")])?
+    // LC_ALL wins over LC_CTYPE, which wins over LANG. An empty one counts as unset.
+    assert plain_with([("LC_ALL", "POSIX"), ("LANG", "en_US.UTF-8")])? && !plain_with([("LC_ALL", ""), ("LC_CTYPE", "UTF-8"), ("LANG", "C")])?
+    assert plain_with([("TERM", "linux"), ("LANG", "en_US.UTF-8")])?
+    assert parse_settings("ascii = true").0.ascii == .Some(true) && parse_settings("ascii = false").0.ascii == .Some(false)
+    assert parse_settings("").0.ascii is .None && parse_settings("ascii = 1").1.len() == 1
+}
+
+test "the disk shown is the one that moved most, and one that leaves is forgotten" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
+        let s = sample(100, 30)
+        s.rates.disks = [disk_rate("sda", 100), disk_rate("sdb", 9000)]
+        remember_disks(mut s)
+        assert s.main_disk() == .Some(1)
+        // One busier moment elsewhere does not change it.
+        s.rates.disks = [disk_rate("sda", 5000), disk_rate("sdb", 0)]
+        remember_disks(mut s)
+        assert s.main_disk() == .Some(1) && s.disks_past[1].read == [9000, 0]
+        s.rates.disks = [disk_rate("sda", 1), disk_rate("sdc", 2)]
+        remember_disks(mut s)
+        assert s.main_disk() == .Some(0) && s.disks_past.len() == 2 && s.disks_past[1].read == [2]
+        for _ in 0..HISTORY + 5 { remember_disks(mut s) }
+        assert s.disks_past[0].read.len() == HISTORY
+        s.rates.disks = []
+        remember_disks(mut s)
+        assert s.main_disk() is .None
     }
 }
 
@@ -182,11 +358,11 @@ test "quit keys, tabs and the interface picker" {
 test "in a container its own limit comes first, and a key shows the host" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, FakeProbe, FakeProcs } {
         let s = sample(110, 30)
-        assert !drawn(s).contains("Container")
+        assert !drawn(s).contains("Limit")
         let .Some(host) = read_memory() else { assert false; return }
         s.limits = Limits { memory: .Some(Memory { total: 1 << 28, used: 1 << 27, ..host }), cpu_hundredths: .Some(150) }
         let text = drawn(s)
-        assert text.contains("Container limits") && text.contains("1.50 cores") && text.contains("128M/256M")
+        assert text.contains("Limit") && text.contains("cpu 1.50") && text.contains("c host") && text.contains("128M/256M")
         let _ = press(mut s, 'c')
         assert drawn(s).contains("8.0G/16G")
     }

@@ -49,6 +49,8 @@ pub struct MemCli {
     @cli.Command(short: "s", value_name: "SECONDS") pub seconds: Option<f64>,
     /// Stop after COUNT reports
     @cli.Command(short: "c", value_name: "COUNT") pub count: Option<u64>,
+    /// On a terminal, print each report below the last instead of in its place
+    pub scroll: bool,
     /// Inside a container, show its own limits instead of the host's memory
     pub container: bool,
     /// Exit with status 3 when more than PCT percent of memory is used
@@ -148,6 +150,7 @@ pub fn run_mem(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     let wait: f64 = c.seconds ?? 1.0
     if !(wait > 0.0 && wait < 1.0e9) { std.sys.Stdio.eprintln("$name mem: --seconds needs a number above 0"); return 2 }
     if c.count is .Some(0) { std.sys.Stdio.eprintln("$name mem: --count needs a number above 0"); return 2 }
+    let screen: Redraw = Redraw.begin((c.seconds is .Some(_) || c.count is .Some(_)) && c.count != .Some(1) && !c.json && !c.scroll)
     let exceeded: bool = false
     let told: bool = false
     loop (done: u64 = 0) {
@@ -162,8 +165,8 @@ pub fn run_mem(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         }
         if c.warn is .Some(limit) { exceeded = exceeded || (percent_up(m.used, m.total) ?? 0) > limit }
         // `free` puts a blank line between tables but not between one-line reports.
-        let gap: str = if done > 0 && !c.line && !c.json { "\n" } else { "" }
-        if send("$gap${if c.json { mem_json(m, scope) } else { render_mem(m, c) }}") is .Some(code) { break code }
+        let gap: str = if done > 0 && !c.line && !c.json && !screen.in_place { "\n" } else { "" }
+        if screen.show("$gap${if c.json { mem_json(m, scope) } else { render_mem(m, c) }}") is .Some(code) { break code }
         let more: bool = match c.count { .Some(n) => done + 1 < n, .None => c.seconds is .Some(_) }
         if !more { break if exceeded { 3 } else { 0 } }
         std.time.sleep(std.time.nanos((wait * 1.0e9).to_u64()))

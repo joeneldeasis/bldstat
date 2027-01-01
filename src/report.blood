@@ -40,6 +40,64 @@ pub fn Pace.wait(mut p: Pace) -> bool needs { std.sys.Clock, Probe } {
     true
 }
 
+/// Whether more than one report is asked for.
+pub fn Timing.repeats(t: Timing) -> bool { t.interval > 0 && t.count != .Some(1) }
+
+/// Repeated reports. On a terminal each takes the last one's place; elsewhere they follow each other.
+pub struct Redraw {
+    pub in_place: bool = false,
+    /// The report on screen.
+    pub shown: str = "",
+}
+
+/// `wanted` is whether reports repeat as plain text, and may replace each other.
+pub fn Redraw.begin(wanted: bool) -> Redraw needs { std.sys.Stdio } { Redraw { in_place: wanted && std.sys.Stdio.is_tty(1) } }
+
+/// Prints the next report. `Some` is the exit status to stop with, as for `send`.
+pub fn Redraw.show(mut r: Redraw, text: str) -> Option<u8> needs { std.sys.Stdio, Probe } {
+    if !r.in_place { return send(text) }
+    let (cols, rows): (u64, u64) = Probe.window()
+    send(r.next("${text.trim_end()}\n", cols, rows))
+}
+
+/// The lines `text` takes up in a window `cols` wide, where long ones wrap.
+pub fn lines_taken(text: str, cols: u64) -> u64 {
+    let n: u64 = 0
+    for line in text.lines() { n += std.num.max<u64>(div_up(line.str_width(), std.num.max<u64>(cols, 1)), 1) }
+    n
+}
+
+/// `text` cut to `most` lines of the window, the last of which says how much is missing.
+priv fn cut(text: str, cols: u64, most: u64) -> str {
+    if lines_taken(text, cols) <= most { return text.clone() }
+    let out: str = ""
+    let (used, left): (u64, u64) = (0, 0)
+    for line in text.lines() {
+        let n: u64 = lines_taken("$line\n", cols)
+        if left == 0 && used + n < most { out.push("$line\n"); used += n } else { left += 1 }
+    }
+    let note: str = "$left more lines: use a taller window or --scroll"
+    "$out${if note.len() <= cols { note } else { "..." }}\n"
+}
+
+/// What to write so that `text` replaces the last report in a window of `cols` by `rows`.
+pub fn Redraw.next(mut r: Redraw, text: str, cols: u64, rows: u64) -> str {
+    // The cursor waits on the line below the report.
+    let most: u64 = std.num.max<u64>(std.u64.saturating_sub(rows, 1), 1)
+    let old: u64 = std.num.min<u64>(lines_taken(r.shown, cols), most)
+    r.shown = cut(text, cols, most)
+    if old == 0 { return r.shown.clone() }
+    let out: str = "\r\u{1b}[${old}A"
+    for line in r.shown.lines() {
+        out.push(line)
+        // Clearing only leftovers avoids flicker. A line that fills the window has none, and there
+        // the cursor still sits on its last character.
+        if line.str_width() == 0 || line.str_width() % std.num.max<u64>(cols, 1) != 0 { out.push("\u{1b}[K") }
+        out.push("\n")
+    }
+    "$out\u{1b}[J"
+}
+
 /// This machine at this moment.
 pub fn host_now() -> Host needs { std.sys.Clock, Probe } {
     Probe.host(std.sys.Clock.wall().ns / 1_000_000_000) ?? Host { system: "-", node: "-", release: "-", machine: "-", date: "-", clock: "-", uptime_ns: 0 }

@@ -20,6 +20,8 @@ pub struct CpuCli {
     @cli.Command(short: "A") pub all: bool,
     /// Decimal places: 0, 1 or 2
     @cli.Command(value_name: "N") pub dec: Option<u64>,
+    /// On a terminal, print each report below the last instead of in its place
+    pub scroll: bool,
     /// Output format: JSON
     @cli.Command(short: "o", value_name: "FORMAT") pub output: Option<str>,
     /// Print JSON, same as -o JSON
@@ -318,6 +320,7 @@ pub fn run_cpu(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     }
     let origin: CpuReading = last.clone()
     let again: bool = std.sys.Stdio.is_tty(1)
+    let screen: Redraw = Redraw.begin(t.repeats() && !json && !c.scroll)
     loop (done: u64 = 0) {
         if !pace.wait() {
             if json { break emit(JSON_CLOSE) }
@@ -330,8 +333,8 @@ pub fn run_cpu(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         let secs: f64 = seconds(std.u64.saturating_sub(now.taken_ns, last.taken_ns))
         let from: str = last.clock.clone()
         let tables: Vec<CpuTable> = cpu_tables(.Some(last), now, secs, v)
-        let headings: bool = done == 0 || long(tables) || (again && done % HEADINGS_EVERY == 0)
-        if send(if json { json_reading(cpu_json(tables, now.clock, st.dec), done == 0) } else { render_cpu(tables, from, now.clock, headings, st) }) is .Some(code) { break code }
+        let headings: bool = done == 0 || screen.in_place || long(tables) || (again && done % HEADINGS_EVERY == 0)
+        if screen.show(if json { json_reading(cpu_json(tables, now.clock, st.dec), done == 0) } else { render_cpu(tables, from, now.clock, headings, st) }) is .Some(code) { break code }
         last = now
         continue(done + 1)
     }

@@ -15,6 +15,26 @@ Exit status: **0** fine, **1** something could not be read, **2** wrong usage, *
 | `--config FILE` | Use this settings file |
 | `--version` | Show the version |
 
+### Layout
+
+In a window of at least 80 columns and about 20 rows, the top of the screen is a set of panels:
+
+| Panel | Shows |
+|---|---|
+| Top bar | Load, uptime, tasks and, with room, threads and time spent waiting. The battery is at the right, named `Charging` while it charges and `Battery` otherwise |
+| CPU | A meter for each processor. When there are too many, one for all and a mark for each |
+| Memory | Memory, swap, the main filesystems, graphics card and container limits, whichever the machine has |
+| Network | The followed interface's speeds and their past, and its traffic today and this month, or since boot when none is recorded |
+| Disk | The disk that has moved the most since the screen opened: its speeds and their past, and how busy it is (Linux) |
+
+Meters look like those of `htop`, with the figure inside, and go from green through orange to red as they fill. The battery is green above 40%, orange down to 21% and red
+below that, and always green while charging. Smaller windows show the same subjects as plain lines. At least seven
+processes stay in view under the panels.
+
+Frames and graphs need a UTF-8 terminal. When the locale (`LC_ALL`, `LC_CTYPE` or `LANG`) is not UTF-8, or none is
+set, and on the Linux text console, the screen uses plain keyboard characters: `+--+` for frames and `_ . : |` for
+graphs. If your terminal's font lacks some characters, set `ascii = true` in the [settings file](#settings).
+
 ### Keys
 
 | Key | Does |
@@ -80,6 +100,7 @@ Also answers to `bstat free`.
 | `-c`, `--count COUNT` | Stop after COUNT reports |
 | `--container` | Inside a container, show its own limits instead of the host's memory |
 | `--warn PCT` | Exit with status 3 when more than PCT percent of memory is used |
+| `--scroll` | On a terminal, print each report below the last instead of in its place |
 | `--json` | Print JSON, in bytes |
 
 ## Intervals
@@ -87,6 +108,11 @@ Also answers to `bstat free`.
 `io`, `cpu` and `proc` take an interval in seconds and a count, as in `bstat io -x 1 5`. An interval alone repeats until
 Ctrl-C. Without one, they print a single report covering the time since the machine started; for `proc`, that is
 each process's use averaged over that whole time. `cpu` and `proc` end with averages.
+
+On a terminal, each report takes the place of the last one; averages still follow at the end. This also goes for
+`bstat mem -s`, `bstat net -l`, `bstat net --shares` and the [reports over time](#reports-over-time). A report too tall
+for the window is cut, and its last line says how much is missing; `proc` keeps the busiest processes. Add `--scroll` to
+print every report below the last, as the original tools do. Output sent to a pipe or a file always has every report.
 
 ## `bstat io`: disk activity
 
@@ -109,6 +135,7 @@ Also answers to `bstat iostat`.
 | `-t`, `--time` | Print the time of each report |
 | `-y`, `--skip-first` | Skip the report that covers the time since the start |
 | `-z`, `--active` | Leave out disks that did nothing |
+| `--scroll` | On a terminal, print each report below the last instead of in its place |
 | `-o`, `--output FORMAT` | Output format: JSON |
 | `--json` | Print JSON, same as -o JSON |
 
@@ -129,6 +156,7 @@ Also answers to `bstat mpstat`.
 | `-T`, `--topology` | Show which core, socket and node each processor is on |
 | `-A`, `--all` | Everything: -n -u -I ALL -P ALL |
 | `--dec N` | Decimal places: 0, 1 or 2 |
+| `--scroll` | On a terminal, print each report below the last instead of in its place |
 | `-o`, `--output FORMAT` | Output format: JSON |
 | `--json` | Print JSON, same as -o JSON |
 
@@ -159,6 +187,7 @@ Also answers to `bstat pidstat`. Options can be combined; each adds a table, or 
 | `-H`, `--epoch` | Show times as seconds since 1970 |
 | `--human` | Sizes like 1.5M |
 | `--dec N` | Decimal places: 0, 1 or 2 |
+| `--scroll` | On a terminal, print each report below the last instead of in its place |
 | `-o`, `--output FORMAT` | Output format: JSON |
 | `--json` | Print JSON, same as -o JSON |
 
@@ -217,6 +246,7 @@ Traffic to mounted Windows, Samba (CIFS) and NFS folders. Linux only. Also answe
 | `--pretty` | Put the folder's name last |
 | `--dec N` | Decimal places: 0, 1 or 2 |
 | `-t`, `--time` | Print the time of each report |
+| `--scroll` | On a terminal, print each report below the last instead of in its place |
 | `-y`, `--skip-first` | Skip the report that covers the time since the start |
 | `--json` | Print JSON |
 
@@ -252,7 +282,7 @@ combined. An interval alone, as in `bstat 1 5`, shows processor use.
 | `-z`, `--active` | Leave out devices that did nothing |
 | `-h`, `--readable` | Same as --human --pretty |
 | `--human` | Sizes like 1.5M |
-| `-p`, `--pretty` | Put device names last |
+| `-p`, `--pretty` | Put device names last, and show the names of device-mapper volumes |
 | `--dec N` | Decimal places: 0, 1 or 2 |
 | `-f`, `--file[=FILE]` | Show saved history: today's, or this file or folder |
 | `-s`, `--start[=HH:MM]` | Show saved history from this time of day on (08:00 when left out) |
@@ -260,6 +290,7 @@ combined. An interval alone, as in `bstat 1 5`, shows processor use.
 | `--days-ago N` | Show the saved history of N days ago; -1, -2 and so on for short |
 | `-i`, `--every SECONDS` | With saved history, leave at least this many seconds between samples |
 | `-o`, `--output[=FILE]` | Also save every sample to this file, or to today's history |
+| `--scroll` | On a terminal, print each report below the last instead of in its place |
 | `--export FORMAT` | Print csv, json, xml or svg (a chart) |
 | `--json` | Print JSON, same as --export json |
 
@@ -339,6 +370,7 @@ refresh_seconds = 1.5     # 0.1 to 3600
 color = "auto"            # or "never"; NO_COLOR works too
 interface = "eth0"        # the network interface to follow
 network_unit = "bytes"    # or "bits"
+ascii = true              # plain characters only; leave it out to decide by the locale and terminal
 history_days = 28         # days of history that bstat record keeps, 1 to 3650
 ```
 
@@ -357,6 +389,7 @@ which interface a snapshot follows.
 
 ## Differences from iostat, mpstat and pidstat
 
+- On a terminal, repeated reports update in place. `--scroll` prints them one after another.
 - A figure that cannot be read is `-`, where the originals print 0.00 or -1.00.
 - An unknown disk, process or user is an error, not an empty report.
 - `bstat cpu -I SUM` adds up the hardware interrupts of each processor. `mpstat` does too, but

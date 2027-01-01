@@ -39,6 +39,8 @@ pub struct IoCli {
     @cli.Command(short: "y") pub skip_first: bool,
     /// Leave out disks that did nothing
     @cli.Command(short: "z") pub active: bool,
+    /// On a terminal, print each report below the last instead of in its place
+    pub scroll: bool,
     /// Output format: JSON
     @cli.Command(short: "o", value_name: "FORMAT") pub output: Option<str>,
     /// Print JSON, same as -o JSON
@@ -281,12 +283,16 @@ priv fn disks_since(before: Option<IoReading>, now: IoReading, c: Choice, active
         let old: Option<DiskIo> = match before { .Some(b) => for o in b.disks { if o.name == d.name { break .Some(o.clone()) } } else { .None }, .None => .None }
         let g: DiskIo = disk_grown(old, d)
         if active && !did_anything(g) { continue }
-        if names && d.name.starts_with("dm-") {
-            if read_file("/sys/block/${d.name}/dm/name") is .Some(n) { g.name = n.trim().clone() }
-        }
+        if names { g.name = volume_name(d.name) }
         out.push(g)
     }
     out
+}
+
+/// A device-mapper volume's own name, such as `vg-root` for `dm-0`. Other disks keep theirs.
+pub fn volume_name(disk: str) -> str needs { std.sys.Fs } {
+    if disk.starts_with("dm-") { if read_file("/sys/block/$disk/dm/name") is .Some(n) { return n.trim().clone() } }
+    disk.clone()
 }
 
 pub fn run_io(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Probe } {
@@ -322,6 +328,7 @@ pub fn run_io(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let from_start: bool = !(c.skip_first && t.interval > 0)
     // The report since the start counts as one of them.
     let pace: Pace = Pace.begin(t, match t.count { .Some(n) => .Some(if from_start { n - 1 } else { n }), .None => .None })
+    let screen: Redraw = Redraw.begin(t.repeats() && !json && !c.scroll)
     let first: bool = true
     let before: Option<IoReading> = .None
     if !from_start {
@@ -358,7 +365,7 @@ pub fn run_io(name: str, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             if show_disk { text.push(render_disks(disks, secs, look)) }
             text.push("\n\n")
         }
-        if send(text) is .Some(code) { break code }
+        if screen.show(text) is .Some(code) { break code }
         first = false
         if !pace.wait() { break emit(if json { JSON_CLOSE } else { "" }) }
         before = .Some(last)

@@ -42,6 +42,9 @@ pub const MIN_ROWS: u64 = 10
 
 pub const HISTORY: u64 = 512
 
+/// One disk's speeds, oldest first.
+pub struct DiskPast { pub name: str, pub read: Vec<u64> = [], pub write: Vec<u64> = [] }
+
 pub struct Screen {
     pub view: ViewOpts = ViewOpts {},
     pub threads: bool = false,
@@ -60,6 +63,8 @@ pub struct Screen {
     pub width: u64 = 80,
     pub height: u64 = 24,
     pub pal: Palette = palette_dark(),
+    /// Draw with plain keyboard characters only.
+    pub ascii: bool = false,
     pub home: str = "",
     pub bits: bool = false,
     pub rates: Rates = Rates {},
@@ -79,6 +84,8 @@ pub struct Screen {
     /// Speeds of the followed interface, oldest first.
     pub rx_past: Vec<u64> = [],
     pub tx_past: Vec<u64> = [],
+    /// Every disk's speeds, so that the busiest can be shown with its past.
+    pub disks_past: Vec<DiskPast> = [],
 }
 
 /// Everything one refresh brings.
@@ -116,7 +123,39 @@ pub fn Screen.apply(mut s: Screen, move u: Update) {
         if s.rx_past.len() > HISTORY { s.rx_past = s.rx_past[1..].to_vec() }
         if s.tx_past.len() > HISTORY { s.tx_past = s.tx_past[1..].to_vec() }
     }
+    remember_disks(mut s)
     s.rearrange()
+}
+
+/// Adds the newest speeds to each disk's past, and forgets disks that are gone.
+priv fn remember_disks(mut s: Screen) {
+    let kept: Vec<DiskPast> = []
+    for d in s.rates.disks {
+        let past: DiskPast = for p in s.disks_past { if p.name == d.name { break DiskPast { name: p.name.clone(), read: p.read.clone(), write: p.write.clone() } } } else { DiskPast { name: d.name.clone() } }
+        if d.read is .Some(n) { past.read.push(n) }
+        if d.write is .Some(n) { past.write.push(n) }
+        if past.read.len() > HISTORY { past.read = past.read[1..].to_vec() }
+        if past.write.len() > HISTORY { past.write = past.write[1..].to_vec() }
+        kept.push(past)
+    }
+    s.disks_past = kept
+}
+
+/// The index in `rates.disks` of the disk that moved the most over the time remembered. Going by
+/// the last second alone would make the screen jump between disks.
+pub fn Screen.main_disk(s: Screen) -> Option<u64> {
+    let best: Option<(u64, u64)> = .None
+    for i in 0..s.rates.disks.len() {
+        let moved: u64 = 0
+        for p in s.disks_past {
+            if p.name != s.rates.disks[i].name { continue }
+            for n in p.read { moved = std.u64.saturating_add(moved, n) }
+            for n in p.write { moved = std.u64.saturating_add(moved, n) }
+        }
+        let more: bool = match best { .Some(b) => moved > b.1, .None => true }
+        if more { best = .Some((i, moved)) }
+    }
+    match best { .Some(b) => .Some(b.0), .None => .None }
 }
 
 /// How many list lines the window has room for.

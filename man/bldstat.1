@@ -1,4 +1,4 @@
-.TH BLDSTAT 1 "2027-01-01" "bldstat 0.3.1" "User Commands"
+.TH BLDSTAT 1 "2027-01-02" "bldstat 0.4.0" "User Commands"
 .SH NAME
 bldstat, bstat \- show disks, memory, network and processes
 .SH SYNOPSIS
@@ -167,6 +167,9 @@ Inside a container, show its own limits instead of the host's memory.
 .BI \-\-warn " percent"
 Exit with status 3 when more memory than this is used.
 .TP
+.B \-\-scroll
+On a terminal, print each report below the last instead of in its place.
+.TP
 .B \-\-json
 Print JSON, in bytes.
 .SH IO
@@ -223,6 +226,9 @@ Leave out disks that did nothing.
 .BR \-o ", " \-\-output " \fIformat\fR"
 Output format: JSON.
 .TP
+.B \-\-scroll
+On a terminal, print each report below the last instead of in its place.
+.TP
 .B \-\-json
 Print JSON, same as \-o JSON.
 .SH CPU
@@ -256,6 +262,9 @@ Decimal places: 0, 1 or 2.
 .TP
 .BR \-o ", " \-\-output " \fIformat\fR"
 Output format: JSON.
+.TP
+.B \-\-scroll
+On a terminal, print each report below the last instead of in its place.
 .TP
 .B \-\-json
 Print JSON, same as \-o JSON.
@@ -324,6 +333,9 @@ Decimal places: 0, 1 or 2.
 .TP
 .BR \-o ", " \-\-output " \fIformat\fR"
 Output format: JSON.
+.TP
+.B \-\-scroll
+On a terminal, print each report below the last instead of in its place.
 .TP
 .B \-\-json
 Print JSON, same as \-o JSON.
@@ -424,6 +436,9 @@ Print the time of each report.
 .TP
 .B \-y, \-\-skip\-first
 Skip the report that covers the time since the start.
+.TP
+.B \-\-scroll
+On a terminal, print each report below the last instead of in its place.
 .TP
 .B \-\-json
 Print JSON.
@@ -536,6 +551,9 @@ Also save every sample to this file, or to today's history.
 .B \-\-export FORMAT
 Print csv, json, xml or svg (a chart).
 .TP
+.B \-\-scroll
+On a terminal, print each report below the last instead of in its place.
+.TP
 .B \-\-json
 Print JSON, same as \-\-export json.
 .SH RECORD
@@ -565,11 +583,14 @@ limit.
 .SH FILES
 .TP
 .I ~/.config/bldstat/config.toml
-Settings: refresh_seconds, color, interface, network_unit and history_days.
+Settings: refresh_seconds, color, ascii, interface, network_unit and history_days.
 .TP
 .IR ~/.local/state/bldstat ", " /var/log/bldstat
 Saved history and traffic totals, for one account and for the system.
 .SH ENVIRONMENT
+.TP
+.BR LC_ALL ", " LC_CTYPE ", " LANG
+When the first of these that is set does not name UTF-8, the live screen uses plain characters only.
 .TP
 .B NO_COLOR
 When set, the live screen uses no color.

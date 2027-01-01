@@ -41,3 +41,21 @@ test "the host's seven lines" {
     assert parse_host("Linux\nbox\n6.1\nx86_64\n01/02/27\n10:20:30\n5000\n") is .Some(h) && h.uptime_ns == 5000
     assert parse_host("Linux\nbox\n") is .None
 }
+
+test "a report takes the place of the last one" {
+    let r: Redraw = Redraw { in_place: true }
+    assert r.next("a\nb\n", 80, 24) == "a\nb\n"
+    assert r.next("c\n", 80, 24) == "\r\u{1b}[2Ac\u{1b}[K\n\u{1b}[J"
+    assert r.next("d\n\ne\n", 80, 24) == "\r\u{1b}[1Ad\u{1b}[K\n\u{1b}[K\ne\u{1b}[K\n\u{1b}[J"
+    // The window is now narrower, so the last report wraps onto more lines. A full line clears nothing.
+    let wide: Redraw = Redraw { shown: "123456789012\nx\n" }
+    assert wide.next("12345\n", 5, 24) == "\r\u{1b}[4A12345\n\u{1b}[J"
+}
+
+test "a report too tall for the window is cut, and says so" {
+    let r: Redraw = Redraw {}
+    assert r.next("1\n2\n3\n4\n5\n", 80, 5) == "1\n2\n3\n2 more lines: use a taller window or --scroll\n"
+    assert r.next("1\n2\n3\n4\n", 80, 5) == "\r\u{1b}[4A1\u{1b}[K\n2\u{1b}[K\n3\u{1b}[K\n4\u{1b}[K\n\u{1b}[J"
+    // The window shrank: go up no further than its top.
+    assert r.next("1\n", 80, 3).starts_with("\r\u{1b}[2A1")
+}
