@@ -2,24 +2,24 @@
 class Bldstat < Formula
   desc "One command for the everyday jobs of df, free, htop, iostat, sar and vnstat"
   homepage "https://github.com/joeneldeasis/bldstat"
-  version "0.4.1"
+  version "0.4.2"
   license "MIT"
 
   on_macos do
     depends_on arch: :arm64
     depends_on macos: :sequoia
-    url "https://github.com/joeneldeasis/bldstat/releases/download/v0.4.1/bldstat-0.4.1-macos-arm64.tar.gz"
-    sha256 "886003093c798262e096c011b2a0d2ce5d2fde94b360f64721828097ecc99a1e"
+    url "https://github.com/joeneldeasis/bldstat/releases/download/v0.4.2/bldstat-0.4.2-macos-arm64.tar.gz"
+    sha256 "9adf8652ae345115ddac4301097b23588c48f5d95b600f565f38bc481c7a2e51"
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/joeneldeasis/bldstat/releases/download/v0.4.1/bldstat-0.4.1-linux-arm64.tar.gz"
-      sha256 "ab5d0e15601dc919c377ded5e85ede5697e7b6400b44d119fd6ba6f018d2cddd"
+      url "https://github.com/joeneldeasis/bldstat/releases/download/v0.4.2/bldstat-0.4.2-linux-arm64.tar.gz"
+      sha256 "ce104701fb5b9b03eaa0873ee6726b940cab3807573d3131d9a7d63089d808c1"
     end
     on_intel do
-      url "https://github.com/joeneldeasis/bldstat/releases/download/v0.4.1/bldstat-0.4.1-linux-x86_64.tar.gz"
-      sha256 "3c0fe0c7ad5494851c9f7e7a369155347ce5cfa4e372b93a37756a0878967ff1"
+      url "https://github.com/joeneldeasis/bldstat/releases/download/v0.4.2/bldstat-0.4.2-linux-x86_64.tar.gz"
+      sha256 "1659cf0074d70ffdb852ff2d5b457777dffdb5894f294d4487454dbb5394bf13"
     end
   end
 
