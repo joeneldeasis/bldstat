@@ -183,7 +183,7 @@ priv fn gauge_text(s: Screen, k: Gauge, room: u64) -> (str, Option<u64>, str) {
             let v: Volume = s.volumes[i]
             let full: Option<u64> = match v.row.percent() { .Some(n) => .Some(n * 10), .None => .None }
             let figure: str = v.trouble() ?? "${size_cell(v.row.used)}/${size_cell(v.row.size)}"
-            ("Disk ${ui.tokens.fit(terminal.sanitize_visible(target), std.num.clamp<u64>(room / 3, 7, 24), ui.tokens.Cut.Left)}", full, figure)
+            ("Disk ${ui.tokens.fit(terminal.sanitize_visible(short_path(target, s.home)), std.num.clamp<u64>(room / 3, 7, 24), ui.tokens.Cut.Left)}", full, figure)
         },
         .Card => {
             let card: Gpu = s.hardware.gpus[busiest_card(s)]
@@ -263,7 +263,7 @@ pub fn paint_panels(mut g: terminal.Grid, s: Screen, l: Panels) {
     paint_bar(mut g, s, l)
     let (left, left_w) = framed(mut g, p, 0, l.bar, half, l.inner + 2, "CPU", "")
     paint_cores(mut g, s, l, left, l.bar + 1, left_w)
-    let (right, right_w) = framed(mut g, p, half, l.bar, g.cols - half, l.inner + 2, "Memory", "")
+    let (right, right_w) = framed(mut g, p, half, l.bar, g.cols - half, l.inner + 2, "Memory and storage", "")
     paint_gauges(mut g, s, l, right, l.bar + 1, right_w)
     if !l.lower { return }
     let y: u64 = l.bar + l.inner + 2

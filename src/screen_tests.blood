@@ -37,6 +37,13 @@ test "the screen shows every subject, and its columns fit the window" {
         let s = sample(120, 30)
         let text = drawn(s)
         for part in ["Mem", "8.0G/16G", "Load", "1.20 0.98 0.75", "Disk /", "Network eth0", "Processes", "READ/s", "COMMAND", "worker", "F10"] { assert text.contains(part) }
+        // Enough processors to make room for a second disk.
+        s.rates.cores = cores(16)
+        s.home = "/net"
+        assert drawn(s).contains("Disk ~") && !drawn(s).contains("Disk /net")
+        s.tab = .Disks
+        assert drawn(s).contains(" ~ ")
+        s.tab = .Processes
         for w in [40u64, 50, 64, 79, 80, 96, 200] {
             for h in [10u64, 12, 24, 60] {
                 let _ = s.resize(w, h)
@@ -88,7 +95,7 @@ test "panels line up at every size, and processes keep seven rows" {
                         assert row_text(g, top).starts_with("  Processes ")
                         let .Some(l) = panels_of(s) else { assert w < 80 || h < 24; continue }
                         assert w >= 80 && s.page() >= 7
-                        assert row_text(g, l.bar).starts_with("┌ CPU ") && row_text(g, l.bar).contains("┌ Memory ")
+                        assert row_text(g, l.bar).starts_with("┌ CPU ") && row_text(g, l.bar).contains("┌ Memory and storage ")
                         for y in l.bar + 1..l.bar + 1 + l.inner {
                             for x in [0u64, w / 2 - 1, w / 2, w - 1] { assert terminal.cell_text(g, x, y) == "│" }
                             // A space on each side of the frame, so nothing ran into it.

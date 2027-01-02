@@ -103,6 +103,8 @@ jobs:
           scripts/compare-sar.py dist/bstat
       - name: Compare with the kernel
         run: scripts/live-check.py dist/bstat
+      - name: Show disks among many containers
+        run: sudo scripts/mounts-test.py dist/bstat
       - name: Check history and traffic totals
         run: |
           sudo apt-get install -y --no-install-recommends vnstat

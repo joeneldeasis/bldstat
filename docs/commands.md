@@ -25,7 +25,7 @@ In a window of at least 80 columns and about 20 rows, the top of the screen is a
 |---|---|
 | Top bar | Load, uptime, tasks and, with room, threads and time spent waiting. The battery is at the right, named `Charging` while it charges and `Battery` otherwise |
 | CPU | A meter for each processor. When there are too many, one for all and a mark for each |
-| Memory | Memory, swap, the main filesystems, graphics card and container limits, whichever the machine has |
+| Memory and storage | Memory, swap, the main disks, graphics card and container limits, whichever the machine has |
 | Network | The followed interface's speeds and their past, and its traffic today and this month, or since boot when none is recorded |
 | Disk | The disk that has moved the most since the screen opened: its speeds and their past, and how busy it is (Linux) |
 

@@ -1,7 +1,7 @@
 /// `bldstat` (typed `bstat`): disk, memory, CPU, processes and network in one command.
 Package {
     name: "bldstat"
-    version: "0.4.1"
+    version: "0.4.2"
     src: "src"
     entry: "bldstat.main"
     toolchain: "0.0.30"

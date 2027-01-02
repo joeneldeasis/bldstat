@@ -39,6 +39,9 @@ fully shows 200%.
   already count that traffic.
 - Filesystems are measured in the background on the live screen. One that has not answered for 3 seconds shows
   "not responding" and holds nothing else up.
+- The live screen leaves out the filesystems of containers (`overlay` and similar) and read-only packages such as snaps,
+  because neither is a disk that can fill up. OrbStack's shared folder is only in the Disks view, since its space is on
+  the Mac's own disk. `bstat disk` lists everything `df` does.
 
 ## Processors and processes
 

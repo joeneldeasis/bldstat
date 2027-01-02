@@ -96,6 +96,27 @@ test "volumes keep quiet filesystems visible and put the root first" {
     assert top.len() == 2 && top[0] == ("/", 2u64) && top[1].0 == "/Volumes/USB"
 }
 
+test "containers, snaps and OrbStack's folder are not disks" {
+    let layers: str = "40 1 0:70 / /var/lib/docker/rootfs/overlayfs/25d2eb rw - overlay overlay rw\n41 1 0:71 / /run/user/1000/layer rw - fuse.fuse-overlayfs fuse-overlayfs rw\n42 1 0:72 / /run/docker/netns/a rw - nsfs nsfs rw\n43 1 7:1 / /snap/core/1 ro - squashfs /dev/loop1 ro\n44 1 0:73 / /home/someone/OrbStack rw - nfs OrbStack:/OrbStack rw\n45 1 0:74 / /mnt/nas rw - nfs4 nas:/export rw\n"
+    provide { std.sys.MemFs, FakeProbe } {
+        plant("/proc/self/mountinfo", "$MOUNTINFO$layers")
+        let v = read_volumes()
+        let seen: Vec<str> = []
+        for x in v { seen.push(x.target.clone()) }
+        // An overlay at `/` is what `bstat` sees from inside a container.
+        for t in ["/", "/home/someone/OrbStack", "/mnt/nas"] { assert seen.contains(t) }
+        for t in ["/var/lib/docker/rootfs/overlayfs/25d2eb", "/run/user/1000/layer", "/run/docker/netns/a", "/snap/core/1"] { assert !seen.contains(t) }
+        let top: Vec<str> = []
+        for h in headline(v) { top.push(h.0.clone()) }
+        assert top.contains("/") && top.contains("/mnt/nas") && !top.contains("/home/someone/OrbStack")
+    }
+}
+
+test "only the home folder itself is shortened" {
+    assert short_path("/home/someone/disk", "/home/someone") == "~/disk" && short_path("/home/someone", "/home/someone") == "~"
+    assert short_path("/home/someone-else/disk", "/home/someone") == "/home/someone-else/disk" && short_path("/mnt", "/") == "/mnt" && short_path("/mnt", "") == "/mnt"
+}
+
 test "numbers for narrow columns" {
     assert speed_str(.None, false) == "-" && speed_str(.Some(2306867), false) == "2.2M/s" && speed_str(.Some(0), false) == "0B/s"
     assert speed_str(.Some(125), true) == "1.0kb/s" && speed_str(.Some(2_250_000), true) == "18Mb/s" && speed_str(.Some(1), true) == "8b/s"

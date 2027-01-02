@@ -36,6 +36,7 @@ More checks, each given a built program:
 | `scripts/compare-sysstat.py dist/bstat` | `io`, `cpu` and `proc` against `iostat`, `mpstat` and `pidstat` (Linux) |
 | `scripts/live-check.py dist/bstat` | Snapshots and traffic against the kernel (Linux) |
 | `scripts/terminal-test.py dist/bstat` | The live screen in a real pseudo-terminal. It signals only a `sleep` it starts |
+| `sudo scripts/mounts-test.py dist/bstat` | Disks on a machine with many containers and mounts (Linux). It mounts only where nothing else can see |
 | `scripts/check-docs.py dist/bstat` | Documents, links, completions and version numbers |
 
 If you change an option, run `scripts/completions.py dist/bstat` and update `docs/commands.md` and `man/bldstat.1`.

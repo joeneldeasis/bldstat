@@ -144,7 +144,7 @@ def main():
     bstat = os.path.abspath(sys.argv[1])
     t = Term([bstat], 110, 30); t.pump(2.5)
     first = t.text()
-    check('first screen', all(w in first for w in ('┌ CPU', '┌ Memory', '┌ Network', 'Load', 'Processes', 'COMMAND', 'F10')), first)
+    check('first screen', all(w in first for w in ('┌ CPU', '┌ Memory and storage', '┌ Network', 'Load', 'Processes', 'COMMAND', 'F10')), first)
     if '--svg' in sys.argv: t.svg(sys.argv[sys.argv.index('--svg') + 1], 'The bldstat live screen')
     t.key(b'\t'); check('disks tab', 'MOUNTED ON' in t.text(), t.text())
     t.key(b'\t'); check('network tab', 'INTERFACE' in t.text(), t.text())
@@ -222,4 +222,4 @@ def main():
     t.key(b'q'); left_clean('quit after that', t.end())
     sys.exit(1 if failures else 0)
 
-main()
+if __name__ == '__main__': main()

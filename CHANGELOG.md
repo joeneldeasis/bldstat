@@ -5,9 +5,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.4.2] - 2027-01-02
+
 ### Added
 
 - A Homebrew formula, `bldstat.rb`, with every release.
+
+### Changed
+
+- The live screen's **Memory** panel is now **Memory and storage**, and your home folder is written as `~` in the names
+  of disks.
+
+### Fixed
+
+- The live screen, `--once` and `--json` listed every running container as a disk, often as "cannot read". The Disks
+  view and `--json` also listed every snap package as a full disk. `bstat disk` still lists both, as `df` does.
+- With more than 64 filesystems, some stayed on "measuring", sometimes the main disk too. There is no limit now.
+- OrbStack's shared folder no longer looks like a second disk on the main screen. It is still in the Disks view.
 
 ## [0.4.1] - 2027-01-02
 
@@ -101,7 +115,8 @@ For Linux and macOS. Never published on its own.
 - A settings file for the live screen.
 - A man page, shell completions, and scripts to install and uninstall.
 
-[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/joeneldeasis/bldstat/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/joeneldeasis/bldstat/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/joeneldeasis/bldstat/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/joeneldeasis/bldstat/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/joeneldeasis/bldstat/compare/v0.3.0...v0.3.1

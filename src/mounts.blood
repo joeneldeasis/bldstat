@@ -35,6 +35,12 @@ pub fn is_dummy(fstype: str) -> bool {
     }
 }
 
+/// The root filesystem of a container, which takes its space from the disk beneath it. Seen from
+/// inside that container it is `/`, and worth showing.
+pub fn is_container_layer(m: Mount) -> bool {
+    match m.fstype { "overlay" | "aufs" | "fuse.fuse-overlayfs" | "nsfs" => m.target != "/", _ => false }
+}
+
 /// `/proc/self/mountinfo`.
 pub fn parse_mountinfo(text: str) -> Vec<Mount> {
     let out: Vec<Mount> = []

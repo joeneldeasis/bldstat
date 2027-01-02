@@ -286,11 +286,12 @@ pub fn main_iface(nets: [NetRate], preferred: Option<str>) -> Option<u64> {
 /// A filesystem on the live screen.
 pub struct Volume { pub source: str, pub target: str, pub fstype: str, pub row: DiskRow, pub stale: bool, pub waiting: bool, pub failed: bool = false }
 
-/// The filesystems to show, measured without ever waiting for one.
+/// The filesystems to show, measured without ever waiting for one. Containers and read-only
+/// packages such as snaps are left out: neither is a disk that can fill up.
 pub fn read_volumes() -> Vec<Volume> needs { std.sys.Fs, Probe } {
     let out: Vec<Volume> = []
     let mounts: Vec<Mount> = []
-    for m in read_mounts() ?? [] { if !is_dummy(m.fstype) { mounts.push(m.clone()) } }
+    for m in read_mounts() ?? [] { if !is_dummy(m.fstype) && !is_container_layer(m) && m.fstype != "squashfs" { mounts.push(m.clone()) } }
     // Asking a network or user-space filesystem about itself can hang; the kernel's number will do.
     for m in mut mounts { if !m.remote && !m.fstype.starts_with("fuse") { refine_device(mut m) } }
     for i in distinct(mounts, false) {
@@ -307,13 +308,20 @@ pub fn Volume.trouble(v: Volume) -> Option<str> {
     if v.stale { .Some("not responding") } else if v.failed { .Some("cannot read") } else if v.waiting { .Some("measuring") } else { .None }
 }
 
+/// `path` with the home folder written as `~`.
+pub fn short_path(path: str, home: str) -> str {
+    if home.len() > 1 && beneath(path, home) { "~${path[home.len()..]}" } else { path.clone() }
+}
+
 /// The few filesystems worth a place at the top of the screen: where data lives.
 pub fn headline(volumes: [Volume]) -> Vec<(str, u64)> {
     let out: Vec<(str, u64)> = []
     let joined: bool = for v in volumes { if v.target == "/System/Volumes/Data" { break true } } else { false }
     for i in 0..volumes.len() {
         let v: Volume = volumes[i]
-        match v.fstype { "tmpfs" | "devtmpfs" | "squashfs" | "efivarfs" | "ramfs" => continue, _ => () }
+        match v.fstype { "tmpfs" | "devtmpfs" | "efivarfs" | "ramfs" => continue, _ => () }
+        // OrbStack shares its virtual disk, which is a file on this one.
+        if v.source.starts_with("OrbStack:") { continue }
         if v.target.starts_with("/boot") || v.target.starts_with("/etc/") || v.target.starts_with("/snap/") || v.target == "/Volumes/Recovery" { continue }
         if joined {
             // macOS keeps files on a data volume shown as part of `/`; the system volumes are fixed.

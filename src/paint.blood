@@ -218,7 +218,7 @@ priv fn paint_head(mut g: terminal.Grid, s: Screen, h: Head, y: u64) {
             for k in 0..show {
                 let v: Volume = s.volumes[list[k].1]
                 let at: u64 = x + k * each
-                let label: str = ui.tokens.fit(terminal.sanitize_visible(list[k].0), 12, ui.tokens.Cut.Left)
+                let label: str = ui.tokens.fit(terminal.sanitize_visible(short_path(list[k].0, s.home)), 12, ui.tokens.Cut.Left)
                 let after: u64 = put(mut g, at, y, end, label, text) + 1
                 let note: str = v.trouble() ?? "${bytes_str(v.row.avail ?? 0)} free"
                 let bar: u64 = std.u64.saturating_sub(at + each, after + note.len() + 3)
@@ -377,7 +377,7 @@ priv fn paint_command(mut g: terminal.Grid, s: Screen, r: procs.Row, guide: str,
     let whole: str = r.args[0].clone()
     let cut: u64 = program_split(whole)
     let dir: str = whole[0..cut].clone()
-    if s.home.len() > 1 && dir.starts_with("${s.home}/") { dir = "~${dir[s.home.len()..]}" }
+    dir = short_path(dir, s.home)
     // Keep the program's own name in view when its directory is long.
     let shown: str = ui.tokens.fit(terminal.sanitize_visible(dir), 24, ui.tokens.Cut.Middle)
     x = put(mut g, x, y, end, shown, ink_dim(p, gr))
@@ -462,7 +462,7 @@ priv fn disks_body(s: Screen) -> Vec<Vec<Piece>> {
     let rows: Vec<Vec<str>> = []
     for v in s.volumes {
         let used: str = match v.row.percent() { .Some(n) => "$n%", .None => "-" }
-        rows.push([terminal.sanitize_visible(v.target), terminal.sanitize_visible(v.fstype), size_cell(v.row.size), size_cell(v.row.used), size_cell(v.row.avail), used, v.trouble() ?? ""])
+        rows.push([terminal.sanitize_visible(short_path(v.target, s.home)), terminal.sanitize_visible(v.fstype), size_cell(v.row.size), size_cell(v.row.used), size_cell(v.row.avail), used, v.trouble() ?? ""])
     }
     let out: Vec<Vec<Piece>> = [title_line(p, "Filesystems")]
     extend(mut out, table(p, s.width, ["MOUNTED ON", "TYPE", "SIZE", "USED", "FREE", "USE%", ""], rows, 2))

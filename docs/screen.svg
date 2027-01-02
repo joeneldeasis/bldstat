@@ -22,8 +22,8 @@
 <text xml:space="preserve" x="14.0" y="81.5" textLength="16.8" fill="#4b5563">┌ </text>
 <text xml:space="preserve" x="30.8" y="81.5" textLength="33.6" fill="#60a5fa" font-weight="700">CPU </text>
 <text xml:space="preserve" x="64.4" y="81.5" textLength="428.4" fill="#4b5563">────────────────────────────────────────────────┐┌ </text>
-<text xml:space="preserve" x="492.8" y="81.5" textLength="58.8" fill="#60a5fa" font-weight="700">Memory </text>
-<text xml:space="preserve" x="551.6" y="81.5" textLength="386.4" fill="#4b5563">─────────────────────────────────────────────┐</text>
+<text xml:space="preserve" x="492.8" y="81.5" textLength="159.6" fill="#60a5fa" font-weight="700">Memory and storage </text>
+<text xml:space="preserve" x="652.4" y="81.5" textLength="285.6" fill="#4b5563">─────────────────────────────────┐</text>
 <text xml:space="preserve" x="14.0" y="99.5" textLength="16.8" fill="#4b5563">│ </text>
 <text xml:space="preserve" x="30.8" y="99.5" textLength="8.4" fill="#d1d5db">0</text>
 <text xml:space="preserve" x="39.2" y="99.5" textLength="8.4" fill="#9ca3af">[</text>
